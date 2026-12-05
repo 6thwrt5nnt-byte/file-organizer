@@ -697,6 +697,14 @@ def run_gui():
 #   خيارات إضافية: --date  --recursive  --no-dups  --no-smart  --academic-only
 # ------------------------------------------------------------------
 def run_cli(args):
+    # طرفية Windows لا تعرض العربية افتراضياً، فنحوّل المخرجات إلى UTF-8
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if sys.stdout is None:  # نسخة exe بلا نافذة طرفية
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
     root = Path(args[0]).resolve()
     if not root.is_dir():
         print("المجلد غير موجود:", root)
