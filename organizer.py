@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """
 منظّم الملفات - أداة لترتيب فوضى الحاسوب
-يرتّب الملفات في مجلدات حسب النوع (وحسب التاريخ اختيارياً)،
-ويكتشف الملفات المكررة، ويدعم المعاينة قبل التنفيذ والتراجع الكامل.
+يعزل المحاضرات والبحوث بقراءة محتواها (حسب المادة والنوع)،
+ويرتّب باقي الملفات حسب النوع، ويكتشف المكررات،
+ويدعم المعاينة قبل التنفيذ والتراجع الكامل.
 
 التشغيل:  python organizer.py
-يحتاج Python 3.8+ فقط (بدون مكتبات إضافية).
+يحتاج Python 3.8+، ومكتبة pypdf لقراءة ملفات PDF (pip install pypdf).
 """
 
 import hashlib
@@ -15,6 +16,10 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
+
+import classifier
+
+APP_VERSION = "1.1"
 
 # ------------------------------------------------------------------
 # تصنيفات الملفات حسب الامتداد
@@ -43,7 +48,8 @@ DUPLICATES = "مكررات"
 LOG_NAME = ".organizer_log.json"
 
 EXT_MAP = {ext: cat for cat, exts in CATEGORIES.items() for ext in exts}
-MANAGED_DIRS = set(CATEGORIES) | {OTHER, DUPLICATES}
+MANAGED_DIRS = set(CATEGORIES) | {OTHER, DUPLICATES, classifier.LECTURES,
+                                    classifier.RESEARCH}
 
 # ملفات النظام التي لا نلمسها
 SKIP_FILES = {"desktop.ini", "thumbs.db", ".ds_store", LOG_NAME}
@@ -108,14 +114,17 @@ def collect_files(root: Path, recursive: bool):
 
 
 def build_plan(root, recursive=False, by_date=False, find_dups=True,
-               progress=None):
+               progress=None, smart=True, academic_only=False, subjects=None):
     """
     يبني خطة النقل بدون تنفيذ أي شيء.
-    يعيد قائمة من (المصدر، الهدف، السبب).
+    يعيد قائمة من (المصدر، الهدف، السبب، الوصف).
+    السبب: lecture | research | duplicate | type
     """
     root = Path(root)
     files = collect_files(root, recursive)
     plan, reserved, seen_hashes = [], set(), {}
+    if smart and subjects is None:
+        subjects = classifier.load_subjects()
 
     # ترتيب ثابت: الأقدم أولاً، حتى يبقى الأصل ويُعزل المكرر الأحدث
     files.sort(key=lambda p: (p.stat().st_mtime, str(p)))
@@ -147,10 +156,22 @@ def build_plan(root, recursive=False, by_date=False, find_dups=True,
                 else:
                     seen_hashes[h] = src
 
+        result = None
+        if smart and reason != "duplicate":
+            result = classifier.classify(src, subjects)
+
         if reason == "duplicate":
-            dest_dir = root / DUPLICATES
+            if academic_only and not (smart and classifier.classify(src, subjects)):
+                continue
+            dest_dir, label = root / DUPLICATES, "مكرر"
+        elif result:
+            parts, label, reason = result
+            dest_dir = root.joinpath(*parts)
         else:
+            if academic_only:
+                continue  # وضع المحاضرات والبحوث فقط: نترك باقي الملفات
             dest_dir = root / category_of(src)
+            label = category_of(src)
             if by_date:
                 d = datetime.fromtimestamp(st.st_mtime)
                 dest_dir = dest_dir / f"{d.year}" / f"{d.month:02d}"
@@ -160,7 +181,7 @@ def build_plan(root, recursive=False, by_date=False, find_dups=True,
             continue  # الملف في مكانه الصحيح أصلاً
         target = unique_target(target, reserved)
         reserved.add(target)
-        plan.append((src, target, reason))
+        plan.append((src, target, reason, label))
     return plan
 
 
@@ -177,7 +198,7 @@ def execute_plan(root, plan, progress=None):
 
     moves, errors = [], []
     total = len(plan)
-    for i, (src, dst, _) in enumerate(plan, 1):
+    for i, (src, dst, *_rest) in enumerate(plan, 1):
         if progress:
             progress(i, total)
         try:
@@ -291,9 +312,9 @@ def run_gui():
     FONT = ("Segoe UI", 10)
 
     app = tk.Tk()
-    app.title("منظّم الملفات")
-    app.geometry("860x620")
-    app.minsize(720, 520)
+    app.title(f"منظّم الملفات {APP_VERSION}")
+    app.geometry("980x700")
+    app.minsize(800, 580)
     app.configure(bg=BG)
 
     style = ttk.Style()
@@ -321,16 +342,22 @@ def run_gui():
     recursive = tk.BooleanVar(value=False)
     by_date = tk.BooleanVar(value=False)
     find_dups = tk.BooleanVar(value=True)
+    smart = tk.BooleanVar(value=True)
+    academic_only = tk.BooleanVar(value=False)
     status = tk.StringVar(value="اختر مجلداً للبدء (مثل التنزيلات أو سطح المكتب).")
     state = {"plan": []}
 
     # ---- العنوان ----
     head = ttk.Frame(app, padding=(16, 14, 16, 4))
     head.pack(fill="x")
-    ttk.Label(head, text="🗂️  منظّم الملفات", style="Title.TLabel").pack(anchor="e")
-    ttk.Label(head, text="يرتّب الملفات في مجلدات حسب نوعها، ويعزل المكررات، "
-                         "مع معاينة قبل التنفيذ وإمكانية التراجع.",
+    ttk.Label(head, text="🎓  منظّم الملفات", style="Title.TLabel").pack(anchor="e")
+    ttk.Label(head, text="يقرأ محتوى ملفاتك فيعزل المحاضرات حسب المادة (نظري/عملي) "
+                         "والبحوث حسب المجال (مقالة/رسالة)، ويرتّب الباقي حسب النوع.",
               style="Muted.TLabel").pack(anchor="e")
+    if not classifier.HAS_PDF:
+        ttk.Label(head, text="تنبيه: مكتبة pypdf غير مثبتة، لذا تُصنَّف ملفات PDF من "
+                             "أسمائها فقط (pip install pypdf).",
+                  style="Muted.TLabel", foreground="#b45309").pack(anchor="e")
 
     # ---- بطاقة الإعدادات ----
     card = ttk.Frame(app, style="Card.TFrame", padding=12)
@@ -369,6 +396,10 @@ def run_gui():
 
     opts = ttk.Frame(card, style="Card.TFrame")
     opts.pack(fill="x", pady=(10, 0))
+    ttk.Checkbutton(opts, text="تصنيف ذكي: عزل المحاضرات والبحوث حسب محتواها",
+                    variable=smart, command=lambda: clear_preview()).pack(anchor="e")
+    ttk.Checkbutton(opts, text="ترتيب المحاضرات والبحوث فقط (ترك باقي الملفات مكانها)",
+                    variable=academic_only, command=lambda: clear_preview()).pack(anchor="e")
     ttk.Checkbutton(opts, text="عزل الملفات المكررة في مجلد «مكررات»",
                     variable=find_dups, command=lambda: clear_preview()).pack(anchor="e")
     ttk.Checkbutton(opts, text="تقسيم إضافي حسب السنة والشهر",
@@ -383,22 +414,28 @@ def run_gui():
     b_run = ttk.Button(btns, text="✔  ترتيب الآن", style="Accent.TButton",
                        state="disabled")
     b_undo = ttk.Button(btns, text="↶  تراجع عن آخر ترتيب")
+    b_subjects = ttk.Button(btns, text="📚  المواد والكلمات الدالة")
     b_preview.pack(side="right")
     b_run.pack(side="right", padx=8)
     b_undo.pack(side="left")
+    b_subjects.pack(side="left", padx=8)
 
     # ---- جدول المعاينة ----
     table_frame = ttk.Frame(app, padding=(16, 8))
     table_frame.pack(fill="both", expand=True)
-    cols = ("dest", "size", "name")
+    cols = ("dest", "label", "size", "name")
     tree = ttk.Treeview(table_frame, columns=cols, show="headings")
     tree.heading("name", text="الملف", anchor="e")
     tree.heading("size", text="الحجم", anchor="center")
+    tree.heading("label", text="التصنيف", anchor="e")
     tree.heading("dest", text="سيُنقل إلى", anchor="e")
-    tree.column("name", width=330, anchor="e")
-    tree.column("size", width=90, anchor="center")
-    tree.column("dest", width=300, anchor="e")
+    tree.column("name", width=290, anchor="e")
+    tree.column("size", width=80, anchor="center")
+    tree.column("label", width=260, anchor="e")
+    tree.column("dest", width=280, anchor="e")
     tree.tag_configure("dup", foreground="#b45309")
+    tree.tag_configure("lecture", foreground="#1d4ed8")
+    tree.tag_configure("research", foreground="#047857")
     sb = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=sb.set)
     sb.pack(side="left", fill="y")
@@ -456,37 +493,39 @@ def run_gui():
         def work():
             try:
                 plan = build_plan(root, recursive.get(), by_date.get(),
-                                  find_dups.get(), prog)
+                                  find_dups.get(), prog, smart=smart.get(),
+                                  academic_only=academic_only.get() and smart.get())
                 app.after(0, lambda: show_plan(root, plan))
             except Exception as e:
+                err = str(e)
                 app.after(0, lambda: (set_busy(False),
-                                      messagebox.showerror("خطأ", str(e))))
+                                      messagebox.showerror("خطأ", err)))
         threading.Thread(target=work, daemon=True).start()
 
     def show_plan(root, plan):
         set_busy(False)
         state["plan"] = plan
-        counts, dups, total_size = {}, 0, 0
-        for src, dst, reason in plan:
+        counts, total_size = {"lecture": 0, "research": 0, "duplicate": 0, "type": 0}, 0
+        # المحاضرات والبحوث أولاً في الجدول
+        order = {"lecture": 0, "research": 1, "duplicate": 2, "type": 3}
+        for src, dst, reason, label in sorted(plan, key=lambda x: (order[x[2]], str(x[1]))):
             try:
                 size = src.stat().st_size
             except OSError:
                 size = 0
             total_size += size
-            rel = str(dst.parent.relative_to(root))
-            counts[rel.split(os.sep)[0]] = counts.get(rel.split(os.sep)[0], 0) + 1
-            if reason == "duplicate":
-                dups += 1
-            tree.insert("", "end", values=(rel, human_size(size), src.name),
-                        tags=("dup",) if reason == "duplicate" else ())
+            counts[reason] += 1
+            rel = str(dst.parent.relative_to(root)).replace(os.sep, " ← ")
+            tag = {"duplicate": "dup", "lecture": "lecture",
+                   "research": "research"}.get(reason, "")
+            tree.insert("", "end", values=(rel, label, human_size(size), src.name),
+                        tags=(tag,) if tag else ())
         if not plan:
-            status.set("✓ المجلد مرتّب أصلاً، لا يوجد ما يُنقل.")
+            status.set("✓ لا يوجد ما يُنقل، المجلد مرتّب أصلاً.")
             return
-        summary = " • ".join(f"{k}: {v}" for k, v in
-                             sorted(counts.items(), key=lambda x: -x[1]))
-        msg = f"{len(plan)} ملف ({human_size(total_size)}) جاهزة للترتيب — {summary}"
-        if dups:
-            msg += f"   |   مكررات: {dups}"
+        msg = (f"{len(plan)} ملف ({human_size(total_size)}) — "
+               f"محاضرات: {counts['lecture']} • بحوث: {counts['research']} • "
+               f"مكررات: {counts['duplicate']} • ملفات أخرى: {counts['type']}")
         status.set(msg)
         b_run.configure(state="normal")
 
@@ -536,9 +575,116 @@ def run_gui():
         else:
             messagebox.showinfo("تم", f"تمت إعادة {restored} ملف ✓")
 
+    def edit_subjects():
+        """نافذة لإضافة المواد وتعديل كلماتها الدالة."""
+        subjects = classifier.load_subjects()
+        win = tk.Toplevel(app)
+        win.title("المواد والكلمات الدالة")
+        win.geometry("700x480")
+        win.configure(bg=BG)
+        win.transient(app)
+
+        ttk.Label(win, text="لكل مادة كلمات دالة تظهر في محاضراتها أو بحوثها "
+                            "(عربي أو إنجليزي، افصل بينها بفاصلة).",
+                  style="Muted.TLabel").pack(anchor="e", padx=12, pady=(12, 6))
+        body = ttk.Frame(win, padding=12)
+        body.pack(fill="both", expand=True)
+
+        lst = tk.Listbox(body, font=FONT, width=28, exportselection=False,
+                         justify="right")
+        lst.pack(side="right", fill="y")
+        right = ttk.Frame(body, padding=(0, 0, 12, 0))
+        right.pack(side="right", fill="both", expand=True)
+        name_var = tk.StringVar()
+        ttk.Label(right, text="اسم المادة:").pack(anchor="e")
+        ttk.Entry(right, textvariable=name_var, font=FONT, justify="right").pack(fill="x")
+        ttk.Label(right, text="الكلمات الدالة:").pack(anchor="e", pady=(8, 0))
+        words_txt = tk.Text(right, font=FONT, height=10, wrap="word")
+        words_txt.pack(fill="both", expand=True)
+
+        def refresh(select=None):
+            lst.delete(0, "end")
+            for n in subjects:
+                lst.insert("end", n)
+            if select in subjects:
+                i = list(subjects).index(select)
+                lst.selection_set(i)
+                lst.see(i)
+
+        def on_select(_=None):
+            sel = lst.curselection()
+            if not sel:
+                return
+            n = lst.get(sel[0])
+            name_var.set(n)
+            words_txt.delete("1.0", "end")
+            words_txt.insert("1.0", "، ".join(subjects[n]))
+
+        def save_current():
+            n = name_var.get().strip()
+            words = [w.strip() for w in
+                     words_txt.get("1.0", "end").replace("،", ",").split(",") if w.strip()]
+            if not n or not words:
+                messagebox.showwarning("تنبيه", "اكتب اسم المادة وكلمة دالة واحدة على الأقل.",
+                                       parent=win)
+                return
+            sel = lst.curselection()
+            old = lst.get(sel[0]) if sel else None
+            if old and old != n and old in subjects:
+                del subjects[old]
+            subjects[n] = words
+            classifier.save_subjects(subjects)
+            refresh(n)
+            clear_preview()
+
+        def new_subject():
+            lst.selection_clear(0, "end")
+            name_var.set("")
+            words_txt.delete("1.0", "end")
+
+        def delete_subject():
+            sel = lst.curselection()
+            if not sel:
+                return
+            n = lst.get(sel[0])
+            if messagebox.askyesno("حذف", f"حذف مادة «{n}»؟", parent=win):
+                del subjects[n]
+                classifier.save_subjects(subjects)
+                new_subject()
+                refresh()
+                clear_preview()
+
+        def reset_defaults():
+            if messagebox.askyesno("استعادة", "استعادة قائمة المواد الافتراضية؟",
+                                   parent=win):
+                subjects.clear()
+                subjects.update(classifier.DEFAULT_SUBJECTS)
+                classifier.save_subjects(subjects)
+                new_subject()
+                refresh()
+                clear_preview()
+
+        lst.bind("<<ListboxSelect>>", on_select)
+        bar_ = ttk.Frame(win, padding=(12, 0, 12, 12))
+        bar_.pack(fill="x")
+        ttk.Button(bar_, text="💾 حفظ المادة", style="Accent.TButton",
+                   command=save_current).pack(side="right")
+        ttk.Button(bar_, text="➕ مادة جديدة", command=new_subject).pack(side="right", padx=6)
+        ttk.Button(bar_, text="🗑 حذف", command=delete_subject).pack(side="right")
+        ttk.Button(bar_, text="استعادة الافتراضي", command=reset_defaults).pack(side="left")
+        refresh()
+
     b_preview.configure(command=preview)
     b_run.configure(command=run)
     b_undo.configure(command=undo)
+    b_subjects.configure(command=edit_subjects)
+
+    # فحص آلي أثناء البناء: يفتح الواجهة ونافذة المواد ثم يغلقها
+    if os.environ.get("FILE_ORGANIZER_SMOKE"):
+        folder.set(os.environ["FILE_ORGANIZER_SMOKE"])
+        app.after(300, edit_subjects)
+        app.after(600, preview)
+        app.after(6000, app.destroy)
 
     app.mainloop()
 
@@ -548,7 +694,7 @@ def run_gui():
 #   python organizer.py "C:\Users\me\Downloads"            -> معاينة
 #   python organizer.py "C:\Users\me\Downloads" --apply    -> تنفيذ
 #   python organizer.py "C:\Users\me\Downloads" --undo     -> تراجع
-#   خيارات إضافية: --date  --recursive  --no-dups
+#   خيارات إضافية: --date  --recursive  --no-dups  --no-smart  --academic-only
 # ------------------------------------------------------------------
 def run_cli(args):
     root = Path(args[0]).resolve()
@@ -560,10 +706,10 @@ def run_cli(args):
         print("لا توجد عملية للتراجع." if res is None else f"أُعيد {res[0]} ملف.")
         return 0
     plan = build_plan(root, "--recursive" in args, "--date" in args,
-                      "--no-dups" not in args)
-    for src, dst, reason in plan:
-        mark = " [مكرر]" if reason == "duplicate" else ""
-        print(f"{src.name}  ->  {dst.parent.relative_to(root)}{mark}")
+                      "--no-dups" not in args, smart="--no-smart" not in args,
+                      academic_only="--academic-only" in args)
+    for src, dst, reason, label in plan:
+        print(f"{src.name}  ->  {dst.parent.relative_to(root)}   [{label}]")
     print(f"\nالمجموع: {len(plan)} ملف")
     if "--apply" in args and plan:
         ok, errors = execute_plan(root, plan)

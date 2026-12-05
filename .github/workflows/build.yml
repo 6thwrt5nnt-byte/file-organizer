@@ -19,11 +19,26 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: تثبيت PyInstaller
-        run: pip install pyinstaller
+      - name: تثبيت المكتبات
+        run: pip install pyinstaller pypdf
+
+      - name: قراءة رقم الإصدار
+        id: ver
+        shell: bash
+        run: |
+          V=$(python -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('organizer.py', encoding='utf-8').read()).group(1))")
+          echo "tag=v$V.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: فحص الواجهة والتصنيف
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/sample"
+          printf 'Lecture 3 - Networks\nDepartment of Computer Engineering\nTCP, UDP, router, routing, protocol\n' > "$RUNNER_TEMP/sample/lec3.txt"
+          python organizer.py "$RUNNER_TEMP/sample"
+          FILE_ORGANIZER_SMOKE="$RUNNER_TEMP/sample" python organizer.py
 
       - name: بناء الملف التنفيذي
-        run: pyinstaller --onefile --windowed --name FileOrganizer organizer.py
+        run: pyinstaller --onefile --windowed --name FileOrganizer --hidden-import pypdf organizer.py
 
       - name: رفع الملف كـ Artifact
         uses: actions/upload-artifact@v4
@@ -35,8 +50,11 @@ jobs:
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: ${{ format('منظّم الملفات {0}', startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number)) }}
-          body: حمّل FileOrganizer.exe وشغّله مباشرة على Windows.
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || steps.ver.outputs.tag }}
+          name: ${{ format('منظّم الملفات {0}', startsWith(github.ref, 'refs/tags/v') && github.ref_name || steps.ver.outputs.tag) }}
+          body: |
+            حمّل FileOrganizer.exe وشغّله مباشرة على Windows.
+
+            الجديد: عزل المحاضرات حسب المادة (نظري/عملي) والبحوث حسب المجال (مقالة/رسالة جامعية) بقراءة محتوى ملفات PDF وWord وPowerPoint.
           make_latest: true
           files: dist/FileOrganizer.exe
