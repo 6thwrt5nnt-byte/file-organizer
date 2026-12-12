@@ -14,12 +14,39 @@ from .geometry import letters_bounds, loops_to_letters, transform_letters
 BASE_PX = 1000.0  # حجم الخط الداخلي لدقة عالية للمنحنيات
 
 
+def has_arabic(text: str) -> bool:
+    return any("\u0600" <= ch <= "\u06FF" or "\u0750" <= ch <= "\u077F" or "\uFB50" <= ch <= "\uFEFF"
+               for ch in text)
+
+
+def arabic_families():
+    from PySide6.QtGui import QFontDatabase
+    fams = list(QFontDatabase.families(QFontDatabase.WritingSystem.Arabic))
+    pref = ["Arial", "Tahoma", "Segoe UI", "Times New Roman", "Traditional Arabic", "Simplified Arabic",
+            "DejaVu Sans", "Noto Sans Arabic", "FreeSerif"]
+    return [f for f in pref if f in fams] + [f for f in fams if f not in pref]
+
+
+def font_supports(family: str, text: str) -> bool:
+    from PySide6.QtGui import QFontMetrics
+    fm = QFontMetrics(QFont(family))
+    return all(fm.inFontUcs4(ord(ch)) for ch in text if not ch.isspace())
+
+
 def text_to_letters(text: str, family: str, bold: bool, italic: bool, height_mm: float,
                     spacing_pct: float = 0.0):
-    """يحوّل نصاً إلى حروف (مضلعات) بارتفاع كلي محدد بالمليمتر. يدعم العربية المتصلة."""
+    """يحوّل نصاً إلى حروف (مضلعات) بارتفاع كلي محدد بالمليمتر. يدعم العربية المتصلة.
+
+    إذا كان الخط المختار لا يحتوي حروفاً عربية، يُستخدم تلقائياً أول خط مثبّت يدعمها.
+    """
     text = (text or "").strip()
     if not text:
         return []
+    if has_arabic(text) and not font_supports(family, text):
+        for fam in arabic_families():
+            if font_supports(fam, text):
+                family = fam
+                break
     f = QFont(family)
     f.setPixelSize(int(BASE_PX))
     f.setBold(bold)
@@ -155,8 +182,13 @@ class TextDialog(QDialog):
         self.refresh()
 
     def build(self):
-        return text_to_letters(self.ed.text(), self.font.currentFont().family(), self.bold.isChecked(),
-                               self.italic.isChecked(), self.height.value(), self.spacing.value())
+        fam = self.font.currentFont().family()
+        self.font_note = ""
+        t = self.ed.text()
+        if t.strip() and not font_supports(fam, t.strip()):
+            self.font_note = " — تنبيه: الخط المختار لا يدعم كل الحروف، استُخدم خط بديل"
+        return text_to_letters(t, fam, self.bold.isChecked(), self.italic.isChecked(), self.height.value(),
+                               self.spacing.value())
 
     def refresh(self):
         try:
@@ -168,7 +200,8 @@ class TextDialog(QDialog):
         self.preview.show_letters(self.letters)
         if self.letters:
             x0, y0, x1, y1 = letters_bounds(self.letters)
-            self.info.setText(f"{len(self.letters)} شكل — العرض {x1 - x0:.0f} مم × الارتفاع {y1 - y0:.0f} مم")
+            self.info.setText(f"{len(self.letters)} شكل — العرض {x1 - x0:.0f} مم — الارتفاع {y1 - y0:.0f} مم"
+                              + getattr(self, "font_note", ""))
         else:
             self.info.setText("لا يوجد نص")
 

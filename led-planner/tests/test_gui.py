@@ -331,9 +331,13 @@ print("13e) أداة النص والأشكال وقائمة المواد")
 from ledplanner.ui_tools import text_to_letters, shape_polygon, TextDialog, ShapeDialog
 from PySide6.QtGui import QFont as _QF
 fam = _QF().family()
-ar = text_to_letters("مطعم السلام", fam, True, False, 600)
-b = _lb(ar)
-check(len(ar) >= 2 and abs((b[3] - b[1]) - 600) < 0.5, f"نص عربي: {len(ar)} شكل بارتفاع {b[3] - b[1]:.1f} مم")
+from ledplanner.ui_tools import arabic_families
+if arabic_families():
+    ar = text_to_letters("مطعم السلام", fam, True, False, 600)   # خط قد لا يدعم العربية ← بديل تلقائي
+    b = _lb(ar)
+    check(len(ar) >= 2 and abs((b[3] - b[1]) - 600) < 0.5, f"نص عربي: {len(ar)} شكل بارتفاع {b[3] - b[1]:.1f} مم")
+else:
+    print("  (لا توجد خطوط عربية على هذا الجهاز — تخطي اختبار النص العربي)")
 en = text_to_letters("LED 80", fam, True, False, 300)
 check(len(en) == 5 and sum(len(l.interiors) for l in en) == 4, f"نص إنجليزي: {len(en)} حروف بفتحاتها")
 check(text_to_letters("   ", fam, True, False, 300) == [], "نص فارغ")
