@@ -19,7 +19,8 @@ C_MOD_FILL = QColor("#FFFFFF")
 C_MOD_EDGE = QColor("#5A5A5A")
 C_MOD_SEL_FILL = QColor("#FFD199")
 C_MOD_SEL_EDGE = QColor("#C0392B")
-C_LED = QColor("#F39C12")
+C_LED = QColor("#E53935")
+C_LED_RING = QColor("#B71C1C")
 C_NUMBER = QColor("#8E44AD")
 C_WIRE = QColor("#4A4A4A")
 C_RULER_BG = QColor("#F4F1EC")
@@ -121,27 +122,30 @@ class ModuleItem(QGraphicsItem):
         s = self.spec
         hl, hw = s.length / 2.0, s.width / 2.0
         sel = self.isSelected()
-        pen = QPen(C_MOD_SEL_EDGE if sel else C_MOD_EDGE, 2.0 if sel else 1.0)
+        lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        if sel:
+            edge, width, fill = C_MOD_SEL_EDGE, 2.2, C_MOD_SEL_FILL
+        elif self.psu >= 0:
+            edge, width, fill = psu_color(self.psu).darker(115), 1.6, QColor("#FFFFFF")
+        else:
+            edge, width, fill = C_MOD_EDGE, 1.0, C_MOD_FILL
+        pen = QPen(edge, width)
         pen.setCosmetic(True)
         painter.setPen(pen)
-        if sel:
-            fill = C_MOD_SEL_FILL
-        elif self.psu >= 0:
-            fill = QColor(psu_color(self.psu))
-            fill.setAlpha(110)
-        else:
-            fill = C_MOD_FILL
         painter.setBrush(QBrush(fill))
         r = min(hw, 6.0)
         painter.drawRoundedRect(QRectF(-hl, -hw, 2 * hl, 2 * hw), r, r)
-        lod = option.levelOfDetailFromTransform(painter.worldTransform())
-        if lod * s.width >= 6:
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QBrush(C_LED))
+        if lod * s.width >= 5:
             n = max(1, s.leds)
-            rad = min(hw * 0.55, 6.0)
+            rad = min(hw * 0.5, 6.5)
+            ring = QPen(C_LED_RING, 0.8)
+            ring.setCosmetic(True)
+            painter.setPen(ring if lod * s.width >= 12 else Qt.NoPen)
+            painter.setBrush(QBrush(C_LED))
             for k in range(n):
                 off = (k - (n - 1) / 2.0) * s.led_pitch
+                if abs(off) + rad > hl:
+                    off = max(-hl + rad, min(hl - rad, off))
                 painter.drawEllipse(QPointF(off, 0), rad, rad)
 
 
@@ -163,7 +167,7 @@ class LayoutView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setDragMode(QGraphicsView.RubberBandDrag)
-        self.setBackgroundBrush(QBrush(QColor("#FFFFFF")))
+        self.setBackgroundBrush(QBrush(QColor("#E9E6E1")))
         self.mode = self.MODE_SELECT
         self._panning = False
         self._pan_start = None
@@ -195,6 +199,23 @@ class LayoutView(QGraphicsView):
 
     RULER = 22
     show_rulers = True
+    page_rect = None   # حدود منطقة التصميم (QRectF بإحداثيات المشهد)
+
+    def drawBackground(self, painter, rect):
+        super().drawBackground(painter, rect)
+        if self.page_rect is None:
+            return
+        painter.save()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(QColor(0, 0, 0, 25)))
+        s = 4.0 / max(self.transform().m11(), 1e-6)
+        painter.drawRect(self.page_rect.translated(s, s))
+        painter.setBrush(QBrush(QColor("#FFFFFF")))
+        pen = QPen(QColor("#8D8478"), 1.0, Qt.DashLine)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.drawRect(self.page_rect)
+        painter.restore()
 
     def drawForeground(self, painter, rect):
         if not self.show_rulers:
@@ -324,23 +345,29 @@ class LayoutView(QGraphicsView):
 
 
 def make_wire_item(points, color: QColor):
-    """خط السلسلة بين مراكز الوحدات."""
-    from PySide6.QtWidgets import QGraphicsPathItem as _P
-    path = QPainterPath()
+    """سلك السلسلة بين مراكز الوحدات — منحنٍ قليلاً مثل الأسلاك الحقيقية."""
+    from PySide6.QtWidgets import QGraphicsPathItem as _P, QGraphicsEllipseItem as _E
     if not points:
         return None
+    path = QPainterPath()
     path.moveTo(points[0][0], -points[0][1])
-    for x, y in points[1:]:
-        path.lineTo(x, -y)
+    for k in range(1, len(points)):
+        x0, y0 = points[k - 1]
+        x1, y1 = points[k]
+        dx, dy = x1 - x0, y1 - y0
+        d = math.hypot(dx, dy)
+        if d < 1e-6:
+            continue
+        sag = (0.12 if k % 2 else -0.12) * min(d, 60.0)
+        mx, my = (x0 + x1) / 2.0 - dy / d * sag, (y0 + y1) / 2.0 + dx / d * sag
+        path.quadTo(mx, -my, x1, -y1)
     it = _P(path)
-    pen = QPen(color, 1.3)
+    pen = QPen(color, 1.4)
     pen.setCosmetic(True)
     it.setPen(pen)
     it.setZValue(8)
     it.setAcceptedMouseButtons(Qt.NoButton)
-    # بداية السلسلة: دائرة صغيرة
-    from PySide6.QtWidgets import QGraphicsEllipseItem as _E
-    r = 5.0
+    r = 6.0
     dot = _E(points[0][0] - r, -points[0][1] - r, 2 * r, 2 * r, it)
     dot.setBrush(QBrush(color))
     dot.setPen(Qt.NoPen)

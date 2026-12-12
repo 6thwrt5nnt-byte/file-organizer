@@ -27,6 +27,7 @@ from .runs import build_runs
 from .ui_canvas import (LayoutView, LetterItem, ModuleItem, make_count_item, make_number_item, make_wire_item,
                         psu_color)
 from .ui_dialogs import CleanupDialog, HelpDialog, LibraryDialog, ScaleDialog
+from .theme import icon, primary
 
 APP_TITLE = "مخطِّط LED — LED Planner"
 UNDO_LIMIT = 60
@@ -61,6 +62,8 @@ def _dspin(lo, hi, val, suffix=" مم", dec=1, step=1.0):
     s.setValue(val)
     s.setSuffix(suffix)
     s.setKeyboardTracking(False)
+    s.setButtonSymbols(QDoubleSpinBox.NoButtons)
+    s.setAlignment(Qt.AlignCenter)
     return s
 
 
@@ -92,11 +95,20 @@ class MainWindow(QMainWindow):
         self._runs = []
         self._layout_done = False
         self.show_wires = True
+        self.show_stats = True
 
         self.scene = QGraphicsScene(self)
         self.scene.setItemIndexMethod(QGraphicsScene.BspTreeIndex)
         self.view = LayoutView(self.scene)
-        self.setCentralWidget(self.view)
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        self.info_bar = QLabel("")
+        self.info_bar.setObjectName("info_bar")
+        cl.addWidget(self.info_bar)
+        cl.addWidget(self.view, 1)
+        self.setCentralWidget(central)
 
         self.stats_timer = QTimer(self)
         self.stats_timer.setSingleShot(True)
@@ -106,10 +118,14 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self._build_tabs()
         self.statusBar().showMessage("افتح تصميماً (DXF أو SVG أو CDR) للبدء — Ctrl+O")
+        self.hint_label = QLabel(self.HINT_SELECT)
+        self.hint_label.setStyleSheet("color:#6D6D6D;")
+        self.statusBar().addWidget(self.hint_label, 1)
         self.coord_label = QLabel("")
+        self.coord_label.setStyleSheet("font-family:Consolas,'DejaVu Sans Mono',monospace;")
         self.statusBar().addPermanentWidget(self.coord_label)
 
-        self.view.mouseMovedMM.connect(lambda x, y: self.coord_label.setText(f"X: {x:.0f}  Y: {y:.0f} مم"))
+        self.view.mouseMovedMM.connect(lambda x, y: self.coord_label.setText(f"  X: {x:,.1f}   Y: {y:,.1f}  مم  "))
         self.view.addRequested.connect(self.add_module_at)
         self.view.dragStarted.connect(self._on_drag_start)
         self.view.dragFinished.connect(self._on_drag_end)
@@ -122,102 +138,171 @@ class MainWindow(QMainWindow):
         self.update_stats()
 
     # ================================================================ الأوامر والقوائم
-    def _act(self, text, slot, shortcut=None, tip=None, checkable=False):
+    def _act(self, text, slot, shortcut=None, tip=None, checkable=False, ic=None):
         a = QAction(text, self)
+        if ic:
+            a.setIcon(icon(ic))
         if shortcut:
             a.setShortcut(QKeySequence(shortcut))
-        if tip:
-            a.setToolTip(tip)
-            a.setStatusTip(tip)
+        tip_full = (tip or text) + (f"  ({shortcut})" if shortcut else "")
+        a.setToolTip(tip_full)
+        a.setStatusTip(tip or text)
         a.setCheckable(checkable)
         if slot:
             a.triggered.connect(slot)
         return a
 
     def _build_actions(self):
-        self.a_open = self._act("فتح تصميم", self.open_design, "Ctrl+O", "استيراد DXF أو SVG أو CDR")
-        self.a_open_proj = self._act("فتح مشروع", self.open_project, "Ctrl+Shift+O", "فتح مشروع محفوظ (.ledp)")
-        self.a_save = self._act("حفظ", self.save_project, "Ctrl+S", "حفظ المشروع")
-        self.a_save_as = self._act("حفظ باسم...", self.save_project_as, "Ctrl+Shift+S")
-        self.a_export_dxf = self._act("تصدير DXF", self.export_dxf, None, "تصدير الحروف والوحدات والأسلاك إلى DXF")
-        self.a_export_png = self._act("تصدير صورة", self.export_png, None, "حفظ المخطط كصورة PNG")
-        self.a_report = self._act("تقرير وعرض سعر PDF", self.export_report, "Ctrl+P", "التقرير الفني وعرض السعر")
-        self.a_exit = self._act("خروج", self.close, "Ctrl+Q")
-
-        self.a_select = self._act("تحديد", lambda: self.set_tool(0), "V", "تحديد وتحريك (V)", True)
-        self.a_add = self._act("إضافة وحدة", lambda: self.set_tool(1), "A", "انقر داخل الحرف لإضافة وحدة (A)", True)
+        A = self._act
+        # ملف
+        self.a_new = A("مشروع جديد", self.new_project, "Ctrl+N", "بدء مشروع جديد فارغ", ic="file-plus-outline")
+        self.a_open = A("استيراد تصميم...", self.open_design, "Ctrl+I", "استيراد DXF أو SVG أو CDR",
+                        ic="file-import-outline")
+        self.a_open_proj = A("فتح مشروع...", self.open_project, "Ctrl+O", "فتح مشروع محفوظ (.ledp)",
+                             ic="folder-open-outline")
+        self.a_save = A("حفظ", self.save_project, "Ctrl+S", "حفظ المشروع", ic="content-save-outline")
+        self.a_save_as = A("حفظ باسم...", self.save_project_as, "Ctrl+Shift+S", ic="content-save-edit-outline")
+        self.a_export_dxf = A("تصدير DXF...", self.export_dxf, "Ctrl+E", "تصدير الحروف والوحدات والأسلاك للورشة",
+                              ic="file-export-outline")
+        self.a_export_png = A("تصدير صورة...", self.export_png, None, "حفظ المخطط كصورة PNG", ic="image-outline")
+        self.a_report = A("التقرير وعرض السعر PDF...", self.export_report, "Ctrl+P", "التقرير الفني وعرض السعر",
+                          ic="file-pdf-box")
+        self.a_exit = A("خروج", self.close, "Ctrl+Q", ic="exit-to-app")
+        # تحرير
+        self.a_undo = A("تراجع", self.undo, "Ctrl+Z", ic="undo")
+        self.a_redo = A("إعادة", self.redo, "Ctrl+Y", ic="redo")
+        self.a_select_all = A("تحديد كل الوحدات", self.select_all_modules, "Ctrl+A", ic="select-all")
+        self.a_delete = A("حذف المحدد", self.delete_selected, "Del", "حذف الوحدات أو الحروف المحددة",
+                          ic="delete-outline")
+        # الأدوات
+        self.a_select = A("أداة التحديد", lambda: self.set_tool(0), "V", "تحديد وتحريك الوحدات",
+                          True, ic="cursor-default-outline")
+        self.a_add = A("أداة إضافة وحدة", lambda: self.set_tool(1), "A", "انقر داخل الحرف لإضافة وحدة",
+                       True, ic="plus-box-outline")
         grp = QActionGroup(self)
         grp.addAction(self.a_select)
         grp.addAction(self.a_add)
         self.a_select.setChecked(True)
-
-        self.a_rot90 = self._act("تدوير 90°", lambda: self.rotate_selected(90), "R", "تدوير المحدد 90° (R)")
-        self.a_rot15 = self._act("تدوير 15°", lambda: self.rotate_selected(15), "Shift+R", "تدوير 15° (Shift+R)")
-        self.a_rotm15 = self._act("تدوير -15°", lambda: self.rotate_selected(-15), "Ctrl+R")
-        self.a_delete = self._act("حذف", self.delete_selected, None, "حذف المحدد (Delete)")
-        self.a_select_all = self._act("تحديد كل الوحدات", self.select_all_modules, "Ctrl+A")
-        self.a_undo = self._act("تراجع", self.undo, "Ctrl+Z")
-        self.a_redo = self._act("إعادة", self.redo, "Ctrl+Y")
-        self.a_fit = self._act("ملاءمة", self.view.zoom_fit, "F", "ملاءمة العرض (F)")
-        self.a_zoom_in = self._act("تكبير", lambda: self.view.zoom_by(1.25), "Ctrl+=")
-        self.a_zoom_out = self._act("تصغير", lambda: self.view.zoom_by(0.8), "Ctrl+-")
-        self.a_cleanup = self._act("تنظيف التصميم", self.cleanup_design, "F11", "اختيار الأشكال وتحجيمها (F11)")
-        self.a_scale = self._act("تحجيم", self.scale_design, None, "تغيير أبعاد التصميم")
-        self.a_populate = self._act("توزيع الكل", lambda: self.run_layout(False), "F5", "توزيع تلقائي لكل الحروف (F5)")
-        self.a_repop = self._act("إعادة توزيع المحدد", lambda: self.run_layout(True), "`",
-                                 "إعادة توزيع الحروف المحددة (`)")
-        self.a_wires = self._act("إظهار الأسلاك", self.toggle_wires, "W", "إظهار/إخفاء خطوط السلاسل (W)", True)
+        self.a_rot90 = A("تدوير 90°", lambda: self.rotate_selected(90), "R", "تدوير الوحدات المحددة 90°",
+                         ic="rotate-right")
+        self.a_rot15 = A("تدوير +15°", lambda: self.rotate_selected(15), "Shift+R", ic="rotate-left")
+        self.a_rotm15 = A("تدوير −15°", lambda: self.rotate_selected(-15), "Ctrl+R", ic="rotate-right-variant")
+        # عرض
+        self.a_fit = A("ملاءمة العرض", self.view.zoom_fit, "F", ic="fit-to-screen-outline")
+        self.a_zoom_in = A("تكبير", lambda: self.view.zoom_by(1.25), "Ctrl+=", ic="magnify-plus-outline")
+        self.a_zoom_out = A("تصغير", lambda: self.view.zoom_by(0.8), "Ctrl+-", ic="magnify-minus-outline")
+        self.a_wires = A("الأسلاك", self.toggle_wires, "W", "إظهار/إخفاء أسلاك السلاسل والمحوّلات", True,
+                         ic="cable-data")
         self.a_wires.setChecked(True)
-        self.a_rulers = self._act("المساطر", self.toggle_rulers, None, "إظهار/إخفاء المساطر", True)
+        self.a_rulers = A("المساطر", self.toggle_rulers, "Ctrl+Shift+R", "إظهار/إخفاء المساطر", True, ic="ruler")
         self.a_rulers.setChecked(True)
-        self.a_library = self._act("المكتبة والإعدادات", self.open_library, None, "الوحدات والمحوّلات والأسعار")
-        self.a_help = self._act("مساعدة", lambda: HelpDialog(self).exec(), "F1")
-        self.a_about = self._act("حول البرنامج", self.about)
+        self.a_stats = A("إحصاءات الرسم", self.toggle_stats, None, "إظهار/إخفاء الإحصاءات وصناديق المحوّلات",
+                         True, ic="chart-box-outline")
+        self.a_stats.setChecked(True)
+        # التصميم
+        self.a_cleanup = A("أداة التنظيف والتحجيم...", self.cleanup_design, "F11",
+                           "اختيار الأشكال المطلوبة وضبط الحجم الحقيقي", ic="broom")
+        self.a_scale = A("تحجيم التصميم...", self.scale_design, None, ic="resize")
+        self.a_unframe = A("إزالة الإطار الخارجي", self.remove_frame, None, ic="vector-square-remove")
+        # التوزيع
+        self.a_populate = A("توزيع كل الحروف", lambda: self.run_layout(False), "F5",
+                            "توزيع تلقائي لكل الحروف (PowerFlow)", ic="auto-fix")
+        self.a_repop = A("إعادة توزيع المحدد", lambda: self.run_layout(True), "`",
+                         "إعادة توزيع الحروف المحددة", ic="playlist-plus")
+        self.a_clear_sel = A("مسح وحدات المحدد", lambda: self.clear_modules(True), None, ic="eraser")
+        self.a_clear_all = A("مسح كل الوحدات", lambda: self.clear_modules(False), None, ic="eraser-variant")
+        # المحوّلات
+        self.scheme_actions = []
+        sg = QActionGroup(self)
+        for key, name in SCHEMES:
+            act = A(name, None, None, None, True)
+            act.setData(key)
+            act.triggered.connect(lambda _=False, k=key: self._set_scheme(k))
+            sg.addAction(act)
+            self.scheme_actions.append(act)
+        self.a_ps_tab = A("لوحة المحوّلات", lambda: self.tabs.setCurrentIndex(1), None, ic="power-plug-outline")
+        # أدوات ومساعدة
+        self.a_library = A("مكتبة الوحدات والمحوّلات...", self.open_library, "Ctrl+L",
+                           "الوحدات والمحوّلات والأسعار والإعدادات", ic="cog-outline")
+        self.a_help = A("دليل الاستخدام", lambda: HelpDialog(self).exec(), "F1", ic="help-circle-outline")
+        self.a_about = A("حول البرنامج", self.about, None, ic="information-outline")
 
-        top = QToolBar("ملف")
-        top.setObjectName("file_toolbar")
-        top.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        # ---- شريط الأدوات الرئيسي (أيقونات)
+        top = QToolBar("الشريط الرئيسي")
+        top.setObjectName("main_toolbar")
+        top.setIconSize(QSize(22, 22))
+        top.setToolButtonStyle(Qt.ToolButtonIconOnly)
         top.setMovable(False)
-        for a in (self.a_open, self.a_open_proj, self.a_save, None, self.a_undo, self.a_redo, None,
-                  self.a_cleanup, self.a_populate, None, self.a_report, self.a_export_dxf, None,
+        for a in (self.a_new, self.a_open, self.a_open_proj, self.a_save, None, self.a_undo, self.a_redo, None,
+                  self.a_cleanup, self.a_scale, None, self.a_populate, self.a_repop, self.a_clear_sel,
+                  self.a_clear_all, None, self.a_rot90, self.a_rot15, self.a_rotm15, self.a_delete, None,
+                  self.a_wires, self.a_stats, None, self.a_report, self.a_export_dxf, self.a_export_png, None,
                   self.a_library, self.a_help):
             top.addSeparator() if a is None else top.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, top)
 
-        box = QToolBar("الأدوات")
+        # ---- صندوق الأدوات الجانبي
+        box = QToolBar("صندوق الأدوات")
         box.setObjectName("toolbox")
         box.setOrientation(Qt.Vertical)
-        box.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        box.setIconSize(QSize(24, 24))
+        box.setToolButtonStyle(Qt.ToolButtonIconOnly)
         box.setMovable(False)
-        for a in (self.a_select, self.a_add, None, self.a_rot90, self.a_rot15, self.a_delete, None,
-                  self.a_repop, None, self.a_fit, self.a_zoom_in, self.a_zoom_out, None, self.a_wires,
-                  self.a_rulers, None, self.a_scale):
+        for a in (self.a_select, self.a_add, None, self.a_rot90, self.a_delete, None, self.a_zoom_in,
+                  self.a_zoom_out, self.a_fit, None, self.a_rulers):
             box.addSeparator() if a is None else box.addAction(a)
         self.addToolBar(Qt.LeftToolBarArea, box)
 
+        # ---- القوائم (بترتيب مشابه لـ LED Wizard)
         mb = self.menuBar()
-        m = mb.addMenu("ملف")
-        for a in (self.a_open, self.a_open_proj, None, self.a_save, self.a_save_as, None,
-                  self.a_export_dxf, self.a_export_png, self.a_report, None, self.a_exit):
-            m.addSeparator() if a is None else m.addAction(a)
-        m = mb.addMenu("تحرير")
-        for a in (self.a_undo, self.a_redo, None, self.a_select, self.a_add, None, self.a_select_all,
-                  self.a_delete, None, self.a_rot90, self.a_rot15, self.a_rotm15):
-            m.addSeparator() if a is None else m.addAction(a)
-        m = mb.addMenu("عرض")
-        for a in (self.a_fit, self.a_zoom_in, self.a_zoom_out, None, self.a_wires, self.a_rulers):
-            m.addSeparator() if a is None else m.addAction(a)
-        m = mb.addMenu("التصميم")
-        for a in (self.a_cleanup, self.a_scale):
-            m.addAction(a)
-        m = mb.addMenu("التوزيع")
-        for a in (self.a_populate, self.a_repop):
-            m.addAction(a)
-        m = mb.addMenu("أدوات")
-        m.addAction(self.a_library)
-        m = mb.addMenu("مساعدة")
-        m.addAction(self.a_help)
-        m.addAction(self.a_about)
+
+        def menu(title, items):
+            m = mb.addMenu(title)
+            for a in items:
+                if a is None:
+                    m.addSeparator()
+                elif isinstance(a, tuple):
+                    sub = m.addMenu(a[0])
+                    for x in a[1]:
+                        sub.addAction(x)
+                else:
+                    m.addAction(a)
+            return m
+        menu("ملف", [self.a_new, self.a_open, self.a_open_proj, None, self.a_save, self.a_save_as, None,
+                     self.a_report, self.a_export_dxf, self.a_export_png, None, self.a_exit])
+        menu("تحرير", [self.a_undo, self.a_redo, None, self.a_select_all, self.a_delete])
+        menu("عرض", [self.a_zoom_in, self.a_zoom_out, self.a_fit, None, self.a_rulers, self.a_wires, self.a_stats])
+        menu("التصميم", [self.a_cleanup, self.a_scale, self.a_unframe])
+        menu("LED", [self.a_select, self.a_add, None, self.a_rot90, self.a_rot15, self.a_rotm15, None,
+                     self.a_delete])
+        menu("التوزيع", [self.a_populate, self.a_repop, None, self.a_clear_sel, self.a_clear_all])
+        menu("المحوّلات", [("طريقة التحميل", self.scheme_actions), None, self.a_ps_tab])
+        menu("أدوات", [self.a_library])
+        menu("مساعدة", [self.a_help, self.a_about])
+
+    def _set_scheme(self, key):
+        k = next((i for i, (kk, _) in enumerate(SCHEMES) if kk == key), 0)
+        self.cb_scheme.setCurrentIndex(k)
+
+    def toggle_stats(self):
+        self.show_stats = self.a_stats.isChecked()
+        self.update_stats()
+
+    def new_project(self):
+        if not self.maybe_save():
+            return
+        spec, params = self.project.spec, self.project.params
+        self.project = Project(spec=spec, params=params, psu_scheme=self.project.psu_scheme)
+        self.project_path = ""
+        for ed in (self.ed_title, self.ed_customer, self.ed_notes, self.ed_job):
+            ed.setText("")
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._refresh_undo_actions()
+        self._layout_done = False
+        self.rebuild_scene()
+        self.dirty = False
+        self._refresh_title()
 
     # ---------------------------------------------------------------- التبويبات
     def _scroll(self, w):
@@ -233,7 +318,8 @@ class MainWindow(QMainWindow):
         pb.setMovable(False)
         self.cb_module = QComboBox()
         self.cb_module.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.cb_module.setMinimumContentsLength(22)
+        self.cb_module.setMinimumContentsLength(14)
+        self.cb_module.setMaximumWidth(250)
         self.cb_mode = QComboBox()
         for key, name in MODES:
             self.cb_mode.addItem(name, key)
@@ -243,8 +329,11 @@ class MainWindow(QMainWindow):
         self.sp_rows = _dspin(5, 2000, prm.row_spacing)
         self.sp_edge = _dspin(0, 1000, prm.edge_margin)
         for wdg in (self.sp_spacing, self.sp_rows, self.sp_edge):
-            wdg.setMaximumWidth(95)
-        self.sp_mpm.setMaximumWidth(100)
+            wdg.setFixedWidth(78)
+        self.sp_mpm.setFixedWidth(84)
+        self.cb_mode.setMaximumWidth(215)
+
+        pb.addWidget(self._icon_label("led-on"))
 
         def lab(t):
             l = QLabel(t)
@@ -259,35 +348,43 @@ class MainWindow(QMainWindow):
         pb.addWidget(self.sp_spacing)
         pb.addWidget(lab("الكثافة:"))
         pb.addWidget(self.sp_mpm)
-        pb.addWidget(lab("بين الصفوف:"))
+        pb.addWidget(lab("الصفوف:"))
         pb.addWidget(self.sp_rows)
         pb.addWidget(lab("عن الحافة:"))
         pb.addWidget(self.sp_edge)
         pb.addSeparator()
-        for text, slot in (("توزيع المحدد", lambda: self.run_layout(True)),
-                           ("توزيع الكل", lambda: self.run_layout(False)),
-                           ("مسح", lambda: self.clear_modules(True)),
-                           ("مسح الكل", lambda: self.clear_modules(False))):
-            b = QPushButton(text)
-            b.clicked.connect(slot)
-            if text == "توزيع الكل":
-                b.setStyleSheet("QPushButton{background:#D35400;color:white;font-weight:bold;padding:3px 10px;}")
-            pb.addWidget(b)
+        pb.setIconSize(QSize(20, 20))
+        pb.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        for a in (self.a_repop, self.a_clear_sel, self.a_clear_all):
+            pb.addAction(a)
+        b = QPushButton(icon("auto-fix", "#FFFFFF"), "  توزيع الكل")
+        b.setToolTip("توزيع تلقائي لكل الحروف (F5)")
+        b.clicked.connect(lambda: self.run_layout(False))
+        primary(b)
+        pb.addWidget(b)
         self.addToolBarBreak(Qt.TopToolBarArea)
         self.addToolBar(Qt.TopToolBarArea, pb)
+
+    def _icon_label(self, name, size=20):
+        l = QLabel()
+        l.setPixmap(icon(name, "#D35400").pixmap(size, size))
+        l.setContentsMargins(6, 0, 0, 0)
+        return l
 
     def _build_tabs(self):
         self._build_propbar()
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._scroll(self._tab_powerflow()), "PowerFlow")
-        self.tabs.addTab(self._tab_power(), "المحوّلات")
-        self.tabs.addTab(self._tab_summary(), "الملخص")
-        self.tabs.addTab(self._scroll(self._tab_project()), "المشروع")
+        self.tabs.setIconSize(QSize(18, 18))
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.addTab(self._scroll(self._tab_powerflow()), icon("led-on"), "PowerFlow")
+        self.tabs.addTab(self._tab_power(), icon("power-plug-outline"), "المحوّلات")
+        self.tabs.addTab(self._tab_summary(), icon("table-large"), "الملخص")
+        self.tabs.addTab(self._scroll(self._tab_project()), icon("clipboard-text-outline"), "المشروع")
         dock = QDockWidget("لوحة التحكم", self)
         dock.setObjectName("main_dock")
         dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
         dock.setWidget(self.tabs)
-        dock.setMinimumWidth(370)
+        dock.setMinimumWidth(430)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         self._fill_module_combo()
         self._fill_psu_combo()
@@ -307,6 +404,8 @@ class MainWindow(QMainWindow):
         self.sp_maxrows = QSpinBox()
         self.sp_maxrows.setRange(0, 500)
         self.sp_maxrows.setSpecialValueText("بلا حد")
+        self.sp_maxrows.setButtonSymbols(QSpinBox.NoButtons)
+        self.sp_maxrows.setAlignment(Qt.AlignCenter)
         self.sp_maxrows.setValue(prm.max_rows)
         self.sp_angle = _dspin(-90, 90, prm.grid_angle, "°", 0, 15)
         self.sp_wall = _dspin(0, 100, prm.wall_clearance)
@@ -323,12 +422,10 @@ class MainWindow(QMainWindow):
         f.addRow(b_def)
         lay.addWidget(g)
 
-        self.b_layout_all = QPushButton("توزيع كل الحروف  (F5)")
-        self.b_layout_all.setStyleSheet("QPushButton{background:#D35400;color:white;font-weight:bold;padding:8px;}"
-                                        "QPushButton:hover{background:#E67E22;}")
-        self.b_layout_sel = QPushButton("إعادة توزيع الحروف المحددة  (`)")
-        self.b_clear_sel = QPushButton("مسح وحدات الحروف المحددة")
-        self.b_clear = QPushButton("مسح كل الوحدات")
+        self.b_layout_all = primary(QPushButton(icon("auto-fix", "#FFFFFF"), "  توزيع كل الحروف  (F5)"))
+        self.b_layout_sel = QPushButton(icon("playlist-plus"), "  إعادة توزيع الحروف المحددة  (`)")
+        self.b_clear_sel = QPushButton(icon("eraser"), "  مسح وحدات الحروف المحددة")
+        self.b_clear = QPushButton(icon("eraser-variant"), "  مسح كل الوحدات")
         self.b_layout_all.clicked.connect(lambda: self.run_layout(False))
         self.b_layout_sel.clicked.connect(lambda: self.run_layout(True))
         self.b_clear_sel.clicked.connect(lambda: self.clear_modules(True))
@@ -336,9 +433,8 @@ class MainWindow(QMainWindow):
         for b in (self.b_layout_all, self.b_layout_sel, self.b_clear_sel, self.b_clear):
             lay.addWidget(b)
         self.lbl_pf_info = QLabel()
+        self.lbl_pf_info.setObjectName("pf_info")
         self.lbl_pf_info.setTextFormat(Qt.RichText)
-        self.lbl_pf_info.setStyleSheet("QLabel{font-family:Consolas,'DejaVu Sans Mono',monospace;"
-                                       "background:#FBF8F3;border:1px solid #E0D6C8;padding:6px;}")
         lay.addWidget(self.lbl_pf_info)
         lay.addStretch(1)
 
@@ -555,6 +651,9 @@ class MainWindow(QMainWindow):
         self.mark_dirty()
 
     def _on_quote_changed(self, *_):
+        key = self.cb_scheme.currentData()
+        for act in getattr(self, "scheme_actions", []):
+            act.setChecked(act.data() == key)
         self.project.psu_choice = self.cb_psu.currentData() or ""
         self.project.psu_scheme = self.cb_scheme.currentData() or SCHEME_RUNS
         self.project.extras = self.sp_extras.value()
@@ -725,6 +824,7 @@ class MainWindow(QMainWindow):
             f"المحوّلات: <b>{plan.psu_summary()}</b> &nbsp; السلاسل: <b>{len(runs)}</b><br/>"
             f"الإجمالي: <b>{quote.total:,.0f} {cur}</b>{warn}{note}</div>")
         self._update_pf_info()
+        self._update_info_bar()
         self.lbl_power.setText(f"<div style='font-size:10.5pt'>القدرة الكلية <b>{plan.total_watts:.1f} واط</b> — "
                                f"<b>{plan.psu_summary()}</b> — {len(runs)} سلسلة</div>")
 
@@ -736,7 +836,8 @@ class MainWindow(QMainWindow):
             self.scene.removeItem(c)
         self.count_items = []
         letters = self.project.letters
-        if not letters or not mods:
+        if not letters or not mods or not self.show_stats:
+            self._update_page()
             return
         spec = self.project.spec
         X0, Y0, X1, Y1 = letters_bounds(letters)
@@ -830,9 +931,37 @@ class MainWindow(QMainWindow):
                  f"الأبعاد {W:.0f} × {H:.0f} مم — المساحة {total_area:.2f} م² — "
                  f"الكثافة {plan.total_modules / total_area if total_area > 0 else 0:.0f} وحدة/م²"]
         text("\n".join(lines), X0, sum_y, unit * 1.1, "#2E2E2E", True, center=False)
+        self._update_page()
+
+    def _update_page(self):
         b = self.scene.itemsBoundingRect()
-        m = max(b.width(), b.height()) * 0.5
-        self.scene.setSceneRect(b.adjusted(-m, -m, m, m))
+        if b.isEmpty():
+            self.view.page_rect = None
+            return
+        m = max(b.width(), b.height()) * 0.05
+        self.view.page_rect = b.adjusted(-m, -m, m, m)
+        big = max(b.width(), b.height()) * 0.6
+        self.scene.setSceneRect(b.adjusted(-big, -big, big, big))
+        self.view.viewport().update()
+
+    def _update_info_bar(self):
+        letters = self.project.letters
+        if not letters:
+            self.info_bar.setText("لا يوجد تصميم — استورد ملف DXF أو SVG أو CDR (Ctrl+I)")
+            return
+        x0, y0, x1, y1 = letters_bounds(letters)
+        n = self._plan.total_modules if self._plan else 0
+        parts = [f"التصميم: {x1 - x0:,.1f} × {y1 - y0:,.1f} مم", f"{len(letters)} حرف/شكل", f"{n} وحدة"]
+        if self._plan and n:
+            parts.append(f"{self._plan.total_watts:.1f} واط")
+            parts.append(self._plan.psu_summary())
+        sel_m = len(self.selected_modules())
+        sel_l = self.selected_letter_indices()
+        if sel_m:
+            parts.append(f"المحدد: {sel_m} وحدة")
+        elif sel_l:
+            parts.append("المحدد: الحرف " + "، ".join(str(i + 1) for i in sel_l[:10]))
+        self.info_bar.setText("     |     ".join(parts))
 
     def _update_pf_info(self):
         """معلومات أسفل تبويب PowerFlow: المساحة والكثافة والمحدد."""
@@ -908,11 +1037,14 @@ class MainWindow(QMainWindow):
             self.schedule_stats()
 
     # ================================================================ أوامر التحرير
+    HINT_SELECT = ("التحديد: انقر لتحديد وحدة أو حرف — اسحب لتحريك الوحدة — اسحب في الفراغ لتحديد مجموعة — "
+                   "عجلة الماوس للتكبير — الزر الأوسط أو Alt+سحب للتحريك")
+    HINT_ADD = "إضافة وحدة: انقر داخل الحرف لإضافة وحدة باتجاه أقرب حافة — V للعودة للتحديد"
+
     def set_tool(self, t):
         self.view.set_mode(t)
         (self.a_add if t == 1 else self.a_select).setChecked(True)
-        if t == 1:
-            self.statusBar().showMessage("انقر داخل الحرف لإضافة وحدة. اضغط V للعودة للتحديد.")
+        self.hint_label.setText(self.HINT_ADD if t == 1 else self.HINT_SELECT)
 
     def toggle_wires(self):
         self.show_wires = self.a_wires.isChecked()
@@ -1164,6 +1296,7 @@ class MainWindow(QMainWindow):
                 parts.append("حروف محددة: " + ", ".join(str(i + 1) for i in idx[:15]))
             self.statusBar().showMessage(" — ".join(parts))
         self._update_pf_info()
+        self._update_info_bar()
         self.tbl_letters.blockSignals(True)
         self.tbl_letters.clearSelection()
         if len(idx) == 1 and idx[0] < self.tbl_letters.rowCount():

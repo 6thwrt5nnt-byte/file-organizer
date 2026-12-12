@@ -27,13 +27,17 @@ def main():
             break
 
     pal = app.palette()
-    accent = QColor("#E67E22")
-    pal.setColor(QPalette.Highlight, accent)
+    pal.setColor(QPalette.Highlight, QColor("#E67E22"))
     pal.setColor(QPalette.HighlightedText, QColor("white"))
     pal.setColor(QPalette.Link, QColor("#D35400"))
+    pal.setColor(QPalette.Window, QColor("#F7F5F2"))
     app.setPalette(pal)
-    app.setStyleSheet("QGroupBox{font-weight:bold;} QToolBar QToolButton{padding:4px 7px;}"
-                      "QToolBar QToolButton:checked{background:#FAD7B5;border:1px solid #E67E22;border-radius:3px;}")
+    from ledplanner.theme import STYLE
+    app.setStyleSheet(STYLE)
+    from PySide6.QtGui import QIcon
+    ico = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "app.ico")
+    if os.path.isfile(ico):
+        app.setWindowIcon(QIcon(ico))
 
     def excepthook(t, v, tb):
         text = "".join(traceback.format_exception(t, v, tb))
@@ -85,9 +89,12 @@ def selftest(app, src, out_dir):
         w._project_from_widgets()
         export_dxf(w.project, os.path.join(out_dir, "layout.dxf"))
         save_project(w.project, os.path.join(out_dir, "project.ledp"))
+        from ledplanner.theme import icon as _icon
+        icons_ok = not _icon("led-on").isNull() and not _icon("led-on").pixmap(16, 16).isNull()
+        log.append(f"icons={'ok' if icons_ok else 'MISSING'}")
         log.append(f"letters={len(w.project.letters)} modules={w._plan.total_modules} "
                    f"watts={w._plan.total_watts:.1f} psu={w._plan.psu_count}")
-        ok = w._plan.total_modules > 0 and os.path.getsize(os.path.join(out_dir, "report.pdf")) > 5000
+        ok = icons_ok and w._plan.total_modules > 0 and os.path.getsize(os.path.join(out_dir, "report.pdf")) > 5000
         log.append("SELFTEST OK" if ok else "SELFTEST FAIL")
         w.dirty = False
         code = 0 if ok else 1
