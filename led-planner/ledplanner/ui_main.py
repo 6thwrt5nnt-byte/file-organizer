@@ -28,6 +28,7 @@ from .ui_canvas import (LayoutView, LetterItem, ModuleItem, make_count_item, mak
                         psu_color)
 from .ui_dialogs import CleanupDialog, HelpDialog, LibraryDialog, ScaleDialog
 from .theme import icon, primary
+from .ui_tools import ShapeDialog, TextDialog
 
 APP_TITLE = "مخطِّط LED — LED Planner"
 UNDO_LIMIT = 60
@@ -204,6 +205,12 @@ class MainWindow(QMainWindow):
                            "اختيار الأشكال المطلوبة وضبط الحجم الحقيقي", ic="broom")
         self.a_scale = A("تحجيم التصميم...", self.scale_design, None, ic="resize")
         self.a_unframe = A("إزالة الإطار الخارجي", self.remove_frame, None, ic="vector-square-remove")
+        self.a_text = A("أداة النص...", self.text_tool, "T", "كتابة نص اللوحة (عربي أو إنجليزي) بأي خط مباشرة",
+                        ic="format-text")
+        self.a_shape = A("أداة الأشكال...", self.shape_tool, "Shift+S", "إنشاء صندوق مضيء: مستطيل، دائرة، بيضوي",
+                         ic="shape-rectangle-plus")
+        self.a_bom = A("تصدير قائمة المواد (Excel)...", self.export_bom, None,
+                       "جدول الحروف والوحدات والمحوّلات والتكلفة بصيغة CSV يفتح في Excel", ic="table-arrow-right")
         # التوزيع
         self.a_populate = A("توزيع كل الحروف", lambda: self.run_layout(False), "F5",
                             "توزيع تلقائي لكل الحروف (PowerFlow)", ic="auto-fix")
@@ -234,9 +241,9 @@ class MainWindow(QMainWindow):
         top.setToolButtonStyle(Qt.ToolButtonIconOnly)
         top.setMovable(False)
         for a in (self.a_new, self.a_open, self.a_open_proj, self.a_save, None, self.a_undo, self.a_redo, None,
-                  self.a_cleanup, self.a_scale, None, self.a_populate, self.a_repop, self.a_clear_sel,
+                  self.a_text, self.a_shape, self.a_cleanup, self.a_scale, None, self.a_populate, self.a_repop, self.a_clear_sel,
                   self.a_clear_all, None, self.a_rot90, self.a_rot15, self.a_rotm15, self.a_delete, None,
-                  self.a_wires, self.a_stats, None, self.a_report, self.a_export_dxf, self.a_export_png, None,
+                  self.a_wires, self.a_stats, None, self.a_report, self.a_export_dxf, self.a_bom, self.a_export_png, None,
                   self.a_library, self.a_help):
             top.addSeparator() if a is None else top.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, top)
@@ -248,7 +255,8 @@ class MainWindow(QMainWindow):
         box.setIconSize(QSize(24, 24))
         box.setToolButtonStyle(Qt.ToolButtonIconOnly)
         box.setMovable(False)
-        for a in (self.a_select, self.a_add, None, self.a_rot90, self.a_delete, None, self.a_zoom_in,
+        for a in (self.a_select, self.a_add, None, self.a_text, self.a_shape, None, self.a_rot90, self.a_delete,
+                  None, self.a_zoom_in,
                   self.a_zoom_out, self.a_fit, None, self.a_rulers):
             box.addSeparator() if a is None else box.addAction(a)
         self.addToolBar(Qt.LeftToolBarArea, box)
@@ -269,10 +277,10 @@ class MainWindow(QMainWindow):
                     m.addAction(a)
             return m
         menu("ملف", [self.a_new, self.a_open, self.a_open_proj, None, self.a_save, self.a_save_as, None,
-                     self.a_report, self.a_export_dxf, self.a_export_png, None, self.a_exit])
+                     self.a_report, self.a_export_dxf, self.a_bom, self.a_export_png, None, self.a_exit])
         menu("تحرير", [self.a_undo, self.a_redo, None, self.a_select_all, self.a_delete])
         menu("عرض", [self.a_zoom_in, self.a_zoom_out, self.a_fit, None, self.a_rulers, self.a_wires, self.a_stats])
-        menu("التصميم", [self.a_cleanup, self.a_scale, self.a_unframe])
+        menu("التصميم", [self.a_text, self.a_shape, None, self.a_cleanup, self.a_scale, self.a_unframe])
         menu("LED", [self.a_select, self.a_add, None, self.a_rot90, self.a_rot15, self.a_rotm15, None,
                      self.a_delete])
         menu("التوزيع", [self.a_populate, self.a_repop, None, self.a_clear_sel, self.a_clear_all])
@@ -488,9 +496,9 @@ class MainWindow(QMainWindow):
         self.lbl_totals.setWordWrap(True)
         self.lbl_totals.setTextFormat(Qt.RichText)
         lay.addWidget(self.lbl_totals)
-        self.tbl_letters = QTableWidget(0, 7)
-        self.tbl_letters.setHorizontalHeaderLabels(["الحرف", "الأبعاد (مم)", "الوحدات", "الواط", "السلاسل",
-                                                    "وحدة/م²", "المحوّل"])
+        self.tbl_letters = QTableWidget(0, 8)
+        self.tbl_letters.setHorizontalHeaderLabels(["الحرف", "العرض مم", "الارتفاع مم", "الوحدات", "الواط",
+                                                    "السلاسل", "وحدة/م²", "المحوّل"])
         self.tbl_letters.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.tbl_letters.horizontalHeader().setStretchLastSection(True)
         self.tbl_letters.verticalHeader().setVisible(False)
@@ -566,7 +574,7 @@ class MainWindow(QMainWindow):
 
     def _update_module_label(self):
         s = self.project.spec
-        self.lbl_module.setText(f"{s.length:g}×{s.width:g} مم — {s.watts:g} واط — {s.leds} لمبة — "
+        self.lbl_module.setText(f"طول {s.length:g} مم — عرض {s.width:g} مم — {s.watts:g} واط — {s.leds} لمبة — "
                                 f"{s.voltage:g} فولت — {s.amps:.3f} أمبير — أقصى {s.max_per_run} بالسلسلة")
 
     def _apply_spec_defaults_to_params(self):
@@ -782,7 +790,7 @@ class MainWindow(QMainWindow):
         for r, s in enumerate(plan.letters):
             area_m2 = letters[s.index].area / 1e6 if s.index < len(letters) else 0
             dens = s.count / area_m2 if area_m2 > 0 else 0
-            vals = [str(s.index + 1), f"{s.width:.0f} × {s.height:.0f}", str(s.count), f"{s.watts:.1f}",
+            vals = [str(s.index + 1), f"{s.width:.0f}", f"{s.height:.0f}", str(s.count), f"{s.watts:.1f}",
                     str(s.runs), f"{dens:.0f}", "، ".join(letter_psu.get(str(s.index + 1), []))]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
@@ -816,7 +824,7 @@ class MainWindow(QMainWindow):
         note = f"<br/><span style='color:#C0392B'>{plan.note}</span>" if plan.note else ""
         self.lbl_totals.setText(
             f"<div style='font-size:10.5pt'>"
-            f"الأبعاد: <b>{x1 - x0:.0f} × {y1 - y0:.0f}</b> مم &nbsp; الحروف: <b>{len(letters)}</b> &nbsp; "
+            f"العرض <b>{x1 - x0:.0f}</b> مم — الارتفاع <b>{y1 - y0:.0f}</b> مم &nbsp; الحروف: <b>{len(letters)}</b> &nbsp; "
             f"المساحة: <b>{total_area:.2f}</b> م²<br/>"
             f"الوحدات: <b style='color:#D35400;font-size:13pt'>{plan.total_modules}</b> &nbsp; "
             f"الكثافة: <b>{dens:.0f}</b> وحدة/م²<br/>"
@@ -836,13 +844,21 @@ class MainWindow(QMainWindow):
             self.scene.removeItem(c)
         self.count_items = []
         letters = self.project.letters
-        if not letters or not mods or not self.show_stats:
+        self._wire = {"runs_m": 0.0, "leads_m": 0.0}
+        for r in runs:
+            for a_, b_ in zip(r, r[1:]):
+                self._wire["runs_m"] += math.hypot(mods[a_].x - mods[b_].x, mods[a_].y - mods[b_].y) / 1000.0
+        if not letters or not self.show_stats:
             self._update_page()
             return
         spec = self.project.spec
         X0, Y0, X1, Y1 = letters_bounds(letters)
         W, H = X1 - X0, Y1 - Y0
         unit = max(H, W * 0.15) / 22.0   # وحدة قياس للنصوص
+        self._draw_dimensions(X0, Y0, X1, Y1, unit)
+        if not mods:
+            self._update_page()
+            return
 
         def text(t, x, y, size, color="#5D4037", bold=False, center=True):
             it = QGraphicsSimpleTextItem(t)
@@ -906,6 +922,7 @@ class MainWindow(QMainWindow):
                         continue
                     lm = mods[r[-1]]
                     cx, cy = centers[k]
+                    self._wire["leads_m"] += (abs(lm.y - bus_y) + abs(lm.x - cx) + abs(bus_y - cy)) / 1000.0
                     path = QPainterPath()
                     path.moveTo(lm.x, -lm.y)
                     path.lineTo(lm.x, -bus_y)
@@ -926,12 +943,60 @@ class MainWindow(QMainWindow):
         # 3) ملخص المشروع أسفل الرسم
         total_area = sum(l.area for l in letters) / 1e6
         lines = [f"{plan.total_modules} وحدة: {spec.name}",
-                 f"{plan.total_watts:.1f} واط — {plan.total_amps:.2f} أمبير — {len(runs)} سلسلة",
+                 f"{plan.total_watts:.1f} واط — {plan.total_amps:.2f} أمبير — {len(runs)} سلسلة — "
+                 f"أسلاك التغذية ≈ {self._wire['leads_m']:.1f} م",
                  f"المحوّلات: {plan.psu_summary()}",
-                 f"الأبعاد {W:.0f} × {H:.0f} مم — المساحة {total_area:.2f} م² — "
+                 f"العرض {W:.0f} مم — الارتفاع {H:.0f} مم — المساحة {total_area:.2f} م² — "
                  f"الكثافة {plan.total_modules / total_area if total_area > 0 else 0:.0f} وحدة/م²"]
         text("\n".join(lines), X0, sum_y, unit * 1.1, "#2E2E2E", True, center=False)
         self._update_page()
+
+    def _draw_dimensions(self, X0, Y0, X1, Y1, unit):
+        """خطوط الأبعاد الكلية (مثل Auto Dimensioning)."""
+        from PySide6.QtGui import QBrush, QFont, QPainterPath, QPen
+        from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsSimpleTextItem
+        col = QColor("#6D4C41")
+        off = unit * 2.2
+        tick = unit * 0.6
+        path = QPainterPath()
+        yt = Y1 + off
+        path.moveTo(X0, -(Y1 + unit * 0.4)); path.lineTo(X0, -(yt + tick))
+        path.moveTo(X1, -(Y1 + unit * 0.4)); path.lineTo(X1, -(yt + tick))
+        path.moveTo(X0, -yt); path.lineTo(X1, -yt)
+        for x in (X0, X1):
+            path.moveTo(x - tick * 0.7, -(yt - tick * 0.7)); path.lineTo(x + tick * 0.7, -(yt + tick * 0.7))
+        xl = X0 - off
+        path.moveTo(X0 - unit * 0.4, -Y0); path.lineTo(xl - tick, -Y0)
+        path.moveTo(X0 - unit * 0.4, -Y1); path.lineTo(xl - tick, -Y1)
+        path.moveTo(xl, -Y0); path.lineTo(xl, -Y1)
+        for y in (Y0, Y1):
+            path.moveTo(xl - tick * 0.7, -(y - tick * 0.7)); path.lineTo(xl + tick * 0.7, -(y + tick * 0.7))
+        it = QGraphicsPathItem(path)
+        pen = QPen(col, 1.0)
+        pen.setCosmetic(True)
+        it.setPen(pen)
+        it.setZValue(5)
+        it.setAcceptedMouseButtons(Qt.NoButton)
+        self.scene.addItem(it)
+        self.count_items.append(it)
+        f = QFont()
+        f.setPointSizeF(max(0.5, unit * 1.0))
+        f.setBold(True)
+        for txt, x, y, rot in ((f"{X1 - X0:,.0f} مم", (X0 + X1) / 2.0, yt, 0),
+                               (f"{Y1 - Y0:,.0f} مم", xl, (Y0 + Y1) / 2.0, -90)):
+            t = QGraphicsSimpleTextItem(txt)
+            t.setFont(f)
+            t.setBrush(QBrush(col))
+            br = t.boundingRect()
+            t.setTransformOriginPoint(br.center())
+            t.setPos(x - br.width() / 2.0, -y - br.height() - unit * 0.15 if rot == 0 else -y - br.height() / 2.0)
+            if rot:
+                t.setRotation(rot)
+                t.setPos(x - br.width() / 2.0 - br.height() * 0.7, -y - br.height() / 2.0)
+            t.setZValue(6)
+            t.setAcceptedMouseButtons(Qt.NoButton)
+            self.scene.addItem(t)
+            self.count_items.append(t)
 
     def _update_page(self):
         b = self.scene.itemsBoundingRect()
@@ -951,7 +1016,7 @@ class MainWindow(QMainWindow):
             return
         x0, y0, x1, y1 = letters_bounds(letters)
         n = self._plan.total_modules if self._plan else 0
-        parts = [f"التصميم: {x1 - x0:,.1f} × {y1 - y0:,.1f} مم", f"{len(letters)} حرف/شكل", f"{n} وحدة"]
+        parts = [f"العرض {x1 - x0:,.1f} مم — الارتفاع {y1 - y0:,.1f} مم", f"{len(letters)} حرف/شكل", f"{n} وحدة"]
         if self._plan and n:
             parts.append(f"{self._plan.total_watts:.1f} واط")
             parts.append(self._plan.psu_summary())
@@ -1237,6 +1302,59 @@ class MainWindow(QMainWindow):
         self.rebuild_scene(fit=True)
         self.mark_dirty()
 
+    def add_letters(self, new_letters, label=""):
+        """إضافة أشكال جديدة (نص أو صندوق) أسفل التصميم الحالي."""
+        if not new_letters:
+            return
+        self.push_undo()
+        if self.project.letters:
+            x0, y0, x1, y1 = letters_bounds(self.project.letters)
+            nx0, ny0, nx1, ny1 = letters_bounds(new_letters)
+            gap = max(100.0, (y1 - y0) * 0.6)
+            new_letters = transform_letters(new_letters, 1.0, x0 - nx0, y0 - gap - ny1)
+        self.project.letters = list(self.project.letters) + list(new_letters)
+        if not self.project.title and label:
+            self.project.title = label
+            self.ed_title.setText(label)
+        self.rebuild_scene(fit=True)
+        self.mark_dirty()
+        x0, y0, x1, y1 = letters_bounds(new_letters)
+        self.statusBar().showMessage(f"تمت إضافة {len(new_letters)} شكل ({x1 - x0:.0f} × {y1 - y0:.0f} مم). "
+                                     f"اضغط F5 للتوزيع.", 8000)
+
+    def text_tool(self):
+        dlg = TextDialog(self)
+        if dlg.exec():
+            self.add_letters(dlg.letters, dlg.ed.text().strip())
+
+    def shape_tool(self):
+        dlg = ShapeDialog(self)
+        if dlg.exec():
+            self.add_letters([dlg.polygon()], "صندوق مضيء")
+            if self.cb_mode.currentData() == MODE_STROKE:
+                self.statusBar().showMessage("للصندوق المضيء يُنصح بطريقة «صفوف مستقيمة متوازية» ثم F5.", 8000)
+
+    def export_bom(self, path=None):
+        if not self.project.letters:
+            QMessageBox.information(self, "تنبيه", "لا يوجد تصميم.")
+            return
+        self._project_from_widgets()
+        self.update_stats()
+        if not path:
+            path = self._ask_save_path("تصدير قائمة المواد", ".csv", "CSV (*.csv)")
+        if not path:
+            return
+        from .bom import write_bom
+        try:
+            write_bom(path, self.project, self._plan, self._quote, self._runs, self._mods_snapshot,
+                      self.settings.currency, getattr(self, "_wire", {}))
+        except Exception as e:
+            QMessageBox.critical(self, "خطأ", f"تعذّر التصدير:\n{e}")
+            return
+        self._remember_dir(path)
+        self.statusBar().showMessage(f"تم تصدير قائمة المواد: {path}", 6000)
+        return path
+
     def _letters_as_polys(self):
         from .geometry import prepare_polys
         loops = []
@@ -1437,7 +1555,7 @@ class MainWindow(QMainWindow):
         self.dirty = True
         self._refresh_title()
         x0, y0, x1, y1 = letters_bounds(letters)
-        self.statusBar().showMessage(f"تم استيراد {len(letters)} شكل — الأبعاد {x1 - x0:.0f} × {y1 - y0:.0f} مم. "
+        self.statusBar().showMessage(f"تم استيراد {len(letters)} شكل — العرض {x1 - x0:.0f} مم والارتفاع {y1 - y0:.0f} مم. "
                                      f"اضغط F5 للتوزيع.", 10000)
         if res.warnings:
             QMessageBox.information(self, "ملاحظات الاستيراد", "\n".join("• " + w for w in res.warnings))

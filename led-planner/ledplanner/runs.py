@@ -118,13 +118,26 @@ def build_runs(mods: Sequence[Placed], max_per_run: int) -> List[List[int]]:
     runs: List[List[int]] = []
     for letter in sorted(by_letter):
         seq = order_letter(by_letter[letter], mods)
-        n = len(seq)
-        if n == 0:
+        if not seq:
             continue
-        parts = int(math.ceil(n / max_per_run))
-        size = int(math.ceil(n / parts))
-        for p in range(parts):
-            chunk = seq[p * size:(p + 1) * size]
-            if chunk:
-                runs.append(chunk)
+        # قفزة طويلة بين وحدتين متتاليتين = بداية سلسلة جديدة (كما يفعل الفني فعلياً)
+        gaps = [math.hypot(mods[a].x - mods[b].x, mods[a].y - mods[b].y) for a, b in zip(seq, seq[1:])]
+        med = sorted(gaps)[len(gaps) // 2] if gaps else 0.0
+        limit = max(4.0 * med, 250.0)
+        groups, cur = [], [seq[0]]
+        for k, g in enumerate(gaps):
+            if g > limit:
+                groups.append(cur)
+                cur = [seq[k + 1]]
+            else:
+                cur.append(seq[k + 1])
+        groups.append(cur)
+        for grp in groups:
+            n = len(grp)
+            parts = int(math.ceil(n / max_per_run))
+            size = int(math.ceil(n / parts))
+            for p in range(parts):
+                chunk = grp[p * size:(p + 1) * size]
+                if chunk:
+                    runs.append(chunk)
     return runs

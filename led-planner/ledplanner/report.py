@@ -35,7 +35,7 @@ def build_html(*, img_w=1000, title, customer, company, spec, plan: PowerPlan, q
     for s in plan.letters:
         warn = ' style="color:#C0392B; font-weight:bold;"' if s.count == 0 else ""
         rows.append(f"<tr><td {td}>{e(letter_names.get(s.index, str(s.index + 1)))}</td>"
-                    f"<td {td}>{s.width:.0f} × {s.height:.0f}</td>"
+                    f"<td {td} align='center'>{s.width:.0f}</td><td {td} align='center'>{s.height:.0f}</td>"
                     f"<td{warn} align='center'>{s.count}</td>"
                     f"<td align='center'>{s.watts:.1f}</td><td align='center'>{s.runs}</td></tr>")
     psu_rows = []
@@ -70,8 +70,8 @@ def build_html(*, img_w=1000, title, customer, company, spec, plan: PowerPlan, q
 {e(company) + ' — ' if company else ''}التاريخ: {today}</td></tr></table>
 <p><b>المشروع:</b> {e(title) or '-'} &nbsp;&nbsp;&nbsp; <b>الزبون:</b> {e(customer) or '-'}
 &nbsp;&nbsp;&nbsp; <b>رقم العمل:</b> {e(job_no) or '-'} &nbsp;&nbsp;&nbsp; <b>المصمم:</b> {e(designer) or '-'}<br/>
-<b>أبعاد التصميم:</b> {dims[0]:.0f} × {dims[1]:.0f} مم &nbsp;&nbsp;&nbsp; <b>عدد الحروف/الأشكال:</b> {len(plan.letters)}<br/>
-<b>الوحدة:</b> {e(spec.name)} — {spec.length:g}×{spec.width:g} مم، {spec.watts:g} واط، {spec.voltage:g} فولت<br/>
+<b>العرض:</b> {dims[0]:.0f} مم &nbsp; <b>الارتفاع:</b> {dims[1]:.0f} مم &nbsp;&nbsp;&nbsp; <b>عدد الحروف/الأشكال:</b> {len(plan.letters)}<br/>
+<b>الوحدة:</b> {e(spec.name)} — طول {spec.length:g} مم وعرض {spec.width:g} مم، {spec.watts:g} واط، {spec.voltage:g} فولت<br/>
 <b>إعدادات التوزيع:</b> {e(params_desc)}<br/>
 <b>تحميل المحوّلات:</b> {e(scheme_name)} &nbsp;&nbsp;&nbsp; <b>المساحة:</b> {area_m2:.2f} م²
 &nbsp;&nbsp;&nbsp; <b>الكثافة:</b> {(plan.total_modules / area_m2 if area_m2 > 0 else 0):.0f} وحدة/م²</p>
@@ -89,7 +89,7 @@ def build_html(*, img_w=1000, title, customer, company, spec, plan: PowerPlan, q
 
 <h3 style="color:{ACCENT};">تفاصيل الحروف</h3>
 <table dir="rtl" width="100%" border="1" cellspacing="0" cellpadding="3" style="border-color:#999;">
-<tr><td {th}>الحرف</td><td {th}>الأبعاد (مم)</td><td {th}>الوحدات</td><td {th}>الواط</td><td {th}>السلاسل</td></tr>
+<tr><td {th}>الحرف</td><td {th}>العرض (مم)</td><td {th}>الارتفاع (مم)</td><td {th}>الوحدات</td><td {th}>الواط</td><td {th}>السلاسل</td></tr>
 {''.join(rows)}
 </table>
 
