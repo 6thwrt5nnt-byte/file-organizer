@@ -250,32 +250,34 @@ class ScaleDialog(QDialog):
 
 HELP_HTML = """
 <div dir="rtl" style="font-size:11pt">
-<h3>طريقة العمل</h3>
+<h3>سير العمل (مثل LED Wizard)</h3>
 <ol>
-<li><b>افتح التصميم</b>: DXF أو SVG أو CDR (ملفات CDR تحتاج برنامج Inkscape المجاني مثبتاً).</li>
-<li>تأكد من <b>الأبعاد</b> في الملخص، وإن كانت خاطئة استعمل <b>تحجيم</b>.</li>
-<li>اختر <b>الوحدة</b> واضبط التباعد والبعد عن الحافة، ثم اضغط <b>توزيع كل الحروف</b>.</li>
-<li>عدّل يدوياً: اسحب الوحدات، احذفها، أضف وحدات، دوّرها.</li>
-<li>اطبع <b>التقرير وعرض السعر PDF</b> أو صدّر <b>DXF</b> للورشة.</li>
+<li><b>فتح تصميم</b> (Ctrl+O): DXF أو SVG أو CDR. ملفات CDR تحتاج برنامج Inkscape المجاني.</li>
+<li><b>أداة التنظيف</b> تفتح تلقائياً (أو F11): انقر على الأشكال غير المطلوبة لاستبعادها، واكتب العرض أو الارتفاع الحقيقي.</li>
+<li><b>PowerFlow</b>: اختر الوحدة والطريقة والمسافة (أو الكثافة وحدة/م) من الشريط العلوي، ثم <b>توزيع الكل</b> (F5).
+ في طريقة «حسب عرض الضربة»: الضربة الضيقة تأخذ صفاً وسطياً واحداً، والعريضة صفين أو أكثر.</li>
+<li><b>التعديل اليدوي</b>: اسحب، احذف، أضف (A)، دوّر (R). لإعادة توزيع حرف: حدده ثم اضغط `.</li>
+<li><b>المحوّلات</b>: اختر طريقة التحميل (حسب السلاسل، حسب الوحدات، محوّل لكل حرف، أو لكل حرف بحجم تلقائي). كل محوّل له لون، وتظهر صناديقه وأسلاكه أسفل الرسم.</li>
+<li><b>التقرير PDF</b> (Ctrl+P) أو <b>تصدير DXF</b> للورشة.</li>
 </ol>
 <h3>الاختصارات</h3>
 <table border="0" cellpadding="3">
 <tr><td><b>عجلة الماوس</b></td><td>تكبير / تصغير</td></tr>
 <tr><td><b>الزر الأوسط</b> أو <b>Alt + سحب</b></td><td>تحريك اللوحة</td></tr>
-<tr><td><b>V</b></td><td>أداة التحديد</td></tr>
-<tr><td><b>A</b></td><td>أداة إضافة وحدة (تأخذ اتجاه أقرب حافة)</td></tr>
+<tr><td><b>V</b> / <b>A</b></td><td>تحديد / إضافة وحدة</td></tr>
+<tr><td><b>F5</b> / <b>`</b></td><td>توزيع الكل / إعادة توزيع المحدد</td></tr>
+<tr><td><b>F11</b></td><td>أداة تنظيف التصميم</td></tr>
+<tr><td><b>W</b></td><td>إظهار / إخفاء الأسلاك</td></tr>
 <tr><td><b>Delete</b></td><td>حذف المحدد</td></tr>
-<tr><td><b>R</b> / <b>Shift+R</b></td><td>تدوير 90° / تدوير 15°</td></tr>
-<tr><td><b>Ctrl+A</b></td><td>تحديد كل الوحدات</td></tr>
+<tr><td><b>R</b> / <b>Shift+R</b></td><td>تدوير 90° / 15°</td></tr>
 <tr><td><b>Ctrl+Z</b> / <b>Ctrl+Y</b></td><td>تراجع / إعادة</td></tr>
 <tr><td><b>F</b></td><td>ملاءمة العرض</td></tr>
-<tr><td><b>Ctrl+S</b></td><td>حفظ المشروع</td></tr>
 </table>
 <h3>ملاحظات</h3>
 <ul>
-<li>الحرف الذي يظهر <span style="background:#FAD4D4">باللون الوردي</span> لم تدخله أي وحدة (ضيق جداً على الوحدة المختارة).</li>
-<li>لتصدير من كوريل: حدّد الكل ← Ctrl+Q (تحويل إلى منحنيات) ← File ← Export ← DXF بوحدة Millimeters.</li>
-<li>التوزيع «على امتداد الحافة» يشبه طريقة LED Wizard (صفوف موازية لحدود الحرف)، و«شبكة» يضع صفوفاً مستقيمة.</li>
+<li>الحرف <span style="background:#FAD4D4">الوردي</span> لم تدخله أي وحدة (ضيق على الوحدة المختارة).</li>
+<li>في أداة التنظيف: الأخضر حدود حرف، والأحمر فتحة داخلية.</li>
+<li>التصدير من كوريل: حدّد الكل ← Ctrl+Q ← File ← Export ← DXF بوحدة Millimeters.</li>
 </ul>
 </div>
 """
@@ -294,3 +296,277 @@ class HelpDialog(QDialog):
         bb.button(QDialogButtonBox.Close).setText("إغلاق")
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+
+# ====================================================================== أداة تنظيف التصميم بعد الاستيراد
+from PySide6.QtCore import QRectF as _QRectF
+from PySide6.QtGui import QBrush as _QBrush, QColor as _QColor, QPainter as _QPainter, QPen as _QPen
+from PySide6.QtWidgets import (QGraphicsPathItem as _QGPI, QGraphicsScene as _QGS, QGraphicsView as _QGV,
+                               QGraphicsItem as _QGI)
+
+
+class _LoopItem(_QGPI):
+    """حلقة مستوردة: أخضر = حدود خارجية، أحمر = فتحة داخلية، رمادي منقط = مستبعدة."""
+
+    def __init__(self, idx, poly, hole):
+        from .ui_canvas import polygon_path
+        from shapely.geometry import Polygon as _P
+        super().__init__(polygon_path(_P(poly.exterior.coords)))
+        self.idx = idx
+        self.hole = hole
+        self.keep = True
+        self.hover = False
+        self.setAcceptHoverEvents(True)
+        self.setFlag(_QGI.ItemIsSelectable, False)
+        self.setZValue(1000 - min(999, int(poly.area ** 0.5 / 10)))  # الأصغر فوق
+        self.refresh()
+
+    def refresh(self):
+        if not self.keep:
+            pen = _QPen(_QColor("#9E9E9E"), 1.2, Qt.DashLine)
+            brush = _QBrush(Qt.NoBrush)
+        elif self.hole:
+            pen = _QPen(_QColor("#C0392B"), 2.0 if self.hover else 1.4)
+            brush = _QBrush(_QColor(255, 255, 255, 0))
+        else:
+            pen = _QPen(_QColor("#1E8449"), 2.4 if self.hover else 1.6)
+            brush = _QBrush(_QColor(39, 174, 96, 40 if not self.hover else 80))
+        pen.setCosmetic(True)
+        self.setPen(pen)
+        self.setBrush(brush)
+
+    def hoverEnterEvent(self, e):
+        self.hover = True
+        self.refresh()
+
+    def hoverLeaveEvent(self, e):
+        self.hover = False
+        self.refresh()
+
+
+class _CleanView(_QGV):
+    def __init__(self, scene, dlg):
+        super().__init__(scene)
+        self.dlg = dlg
+        self.setLayoutDirection(Qt.LeftToRight)
+        self.setRenderHint(_QPainter.Antialiasing)
+        self.setDragMode(_QGV.RubberBandDrag)
+        self.setBackgroundBrush(_QBrush(_QColor("white")))
+        self.rubberBandChanged.connect(self._rb)
+        self._last_rb = None
+
+    def _rb(self, rect, a, b):
+        if rect.isNull():
+            if self._last_rb is not None:
+                self.dlg.toggle_in_rect(self._last_rb, self._shift)
+            self._last_rb = None
+        else:
+            self._last_rb = _QRectF(a, b).normalized()
+
+    def mousePressEvent(self, e):
+        self._shift = bool(e.modifiers() & Qt.ShiftModifier)
+        it = self.itemAt(e.position().toPoint())
+        if isinstance(it, _LoopItem) and e.button() == Qt.LeftButton:
+            self.dlg.toggle_item(it, bool(e.modifiers() & Qt.AltModifier))
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def wheelEvent(self, e):
+        f = 1.2 if e.angleDelta().y() > 0 else 1 / 1.2
+        self.scale(f, f)
+
+
+class CleanupDialog(QDialog):
+    """مثل Data Clean Up Tool: اختيار الأشكال المطلوبة وضبط الحجم الحقيقي قبل التوزيع."""
+
+    def __init__(self, polys, frame_detected=False, parent=None):
+        super().__init__(parent)
+        from .geometry import _nesting, letters_bounds
+        self.setWindowTitle("تنظيف التصميم وتحجيمه")
+        self.resize(1100, 720)
+        self.polys = list(polys)
+        parent_idx, depth = _nesting(self.polys)
+        self.depth = depth
+        self.parent_idx = parent_idx
+        lay = QVBoxLayout(self)
+        info = QLabel("انقر على شكل لاستبعاده أو إرجاعه (Alt+نقر: كل الأشكال بنفس الحجم تقريباً). "
+                      "اسحب مستطيلاً لاستبعاد/إرجاع مجموعة. "
+                      "<span style='color:#1E8449'><b>أخضر</b></span> = حدود حرف، "
+                      "<span style='color:#C0392B'><b>أحمر</b></span> = فتحة داخلية.")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        self.scene = _QGS(self)
+        self.items = []
+        for i, p in enumerate(self.polys):
+            it = _LoopItem(i, p, depth[i] % 2 == 1)
+            self.scene.addItem(it)
+            self.items.append(it)
+        self.view = _CleanView(self.scene, self)
+        lay.addWidget(self.view, 1)
+
+        row = QHBoxLayout()
+        b_all = QPushButton("إرجاع الكل")
+        b_frame = QPushButton("استبعاد الإطار الخارجي")
+        b_small = QPushButton("استبعاد الأشكال الصغيرة جداً")
+        b_all.clicked.connect(self.keep_all)
+        b_frame.clicked.connect(self.drop_frame)
+        b_small.clicked.connect(self.drop_small)
+        for b in (b_all, b_frame, b_small):
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        form = QFormLayout()
+        self.lbl_size = QLabel()
+        self.r_keep = QRadioButton("بدون تغيير الحجم")
+        self.r_w = QRadioButton("العرض الحقيقي (مم):")
+        self.r_h = QRadioButton("الارتفاع الحقيقي (مم):")
+        self.r_keep.setChecked(True)
+        self.sw = QDoubleSpinBox()
+        self.sh = QDoubleSpinBox()
+        for sp in (self.sw, self.sh):
+            sp.setRange(1, 1000000)
+            sp.setDecimals(1)
+        self.sw.valueChanged.connect(lambda: self.r_w.setChecked(True))
+        self.sh.valueChanged.connect(lambda: self.r_h.setChecked(True))
+        form.addRow("حجم المحدد حالياً:", self.lbl_size)
+        form.addRow(self.r_keep)
+        form.addRow(self.r_w, self.sw)
+        form.addRow(self.r_h, self.sh)
+        lay.addLayout(form)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("استخراج وتحجيم — متابعة")
+        bb.button(QDialogButtonBox.Cancel).setText("إلغاء")
+        bb.accepted.connect(self.on_ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        if frame_detected:
+            self.drop_frame()
+        self._update_size(init=True)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        r = self.scene.itemsBoundingRect()
+        m = max(r.width(), r.height()) * 0.04
+        self.view.fitInView(r.adjusted(-m, -m, m, m), Qt.KeepAspectRatio)
+
+    def kept(self):
+        return [self.polys[i] for i, it in enumerate(self.items) if it.keep]
+
+    def _update_size(self, init=False):
+        from .geometry import letters_bounds
+        k = self.kept()
+        if not k:
+            self.lbl_size.setText("لا شيء محدد")
+            return
+        x0, y0, x1, y1 = letters_bounds(k)
+        self.cur_w, self.cur_h = x1 - x0, y1 - y0
+        self.lbl_size.setText(f"العرض {self.cur_w:.1f} مم × الارتفاع {self.cur_h:.1f} مم")
+        if init:
+            for sp, v in ((self.sw, self.cur_w), (self.sh, self.cur_h)):
+                sp.blockSignals(True)
+                sp.setValue(v)
+                sp.blockSignals(False)
+
+    def _looks_like_frame(self, i) -> bool:
+        import math as _m
+        kids = [k for k, p in enumerate(self.parent_idx) if p == i]
+        if len(kids) < 2:
+            return False
+        g = self.polys[i]
+        hull = g.convex_hull.area
+        if hull <= 0 or g.area / hull < 0.97:
+            return False
+        rect = g.area / max(g.minimum_rotated_rectangle.area, 1e-9)
+        circ = 4 * _m.pi * g.area / max(g.length ** 2, 1e-9)
+        return rect >= 0.96 or circ >= 0.82
+
+    def _with_holes(self, i):
+        """الشكل مع فتحاته (والأشكال داخلها) — إلا إذا كان إطاراً يحيط بالتصميم."""
+        if self._looks_like_frame(i):
+            return [i]
+        out = [i]
+        stack = [i]
+        while stack:
+            j = stack.pop()
+            for k, p in enumerate(self.parent_idx):
+                if p == j:
+                    out.append(k)
+                    stack.append(k)
+        return out
+
+    def toggle_item(self, it, same_size=False):
+        new = not it.keep
+        targets = [self.items[k] for k in self._with_holes(it.idx)]
+        if same_size:
+            a0 = self.polys[it.idx].area
+            base = [x for x in self.items if abs(self.polys[x.idx].area - a0) <= 0.15 * a0]
+            targets = [self.items[k] for x in base for k in self._with_holes(x.idx)]
+        for x in targets:
+            x.keep = new
+            x.refresh()
+        self._update_size()
+
+    def toggle_in_rect(self, rect, force_keep=False):
+        inside = [it for it in self.items if rect.contains(it.sceneBoundingRect())]
+        if not inside:
+            return
+        new = True if force_keep else not all(it.keep for it in inside)
+        if not force_keep and all(it.keep for it in inside):
+            new = False
+        for it in inside:
+            it.keep = new
+            it.refresh()
+        self._update_size()
+
+    def keep_all(self):
+        for it in self.items:
+            it.keep = True
+            it.refresh()
+        self._update_size()
+
+    def drop_frame(self):
+        roots = [i for i, d in enumerate(self.depth) if d == 0 and self.items[i].keep]
+        if not roots:
+            return
+        big = max(roots, key=lambda i: self.polys[i].area)
+        self.items[big].keep = False
+        self.items[big].refresh()
+        self._update_size()
+
+    def drop_small(self):
+        areas = sorted(p.area for p in self.polys)
+        if not areas:
+            return
+        med = areas[len(areas) // 2]
+        for i, it in enumerate(self.items):
+            if self.polys[i].area < 0.01 * med:
+                it.keep = False
+                it.refresh()
+        self._update_size()
+
+    def scale_factor(self) -> float:
+        if self.r_w.isChecked() and getattr(self, "cur_w", 0) > 0:
+            return self.sw.value() / self.cur_w
+        if self.r_h.isChecked() and getattr(self, "cur_h", 0) > 0:
+            return self.sh.value() / self.cur_h
+        return 1.0
+
+    def on_ok(self):
+        if not self.kept():
+            QMessageBox.warning(self, "تنبيه", "لم يبقَ أي شكل محدد.")
+            return
+        self.accept()
+
+    def result_letters(self):
+        """الحروف الناتجة: الأشكال المحفوظة فقط، مع إعادة حساب الفتحات، ثم التحجيم."""
+        from .geometry import build_letters, letters_bounds, transform_letters
+        kept = self.kept()
+        letters = build_letters(kept, True)
+        f = self.scale_factor()
+        if letters and abs(f - 1.0) > 1e-12:
+            x0, y0, _, _ = letters_bounds(letters)
+            letters = transform_letters(letters, f, 0, 0, origin=(x0, y0))
+        return letters

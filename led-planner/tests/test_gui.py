@@ -60,6 +60,7 @@ def flush(w):
     w.update_stats()
 
 
+MainWindow.use_cleanup_dialog = False
 w = MainWindow()
 w.resize(1400, 860)
 w.show()
@@ -135,7 +136,7 @@ w.scene.clearSelection()
 w.letter_items[1].setSelected(True)
 cnt_before_other = sum(1 for m in w.current_modules())
 w.p_mode = None
-w.cb_mode.setCurrentIndex(1)  # شبكة
+w.cb_mode.setCurrentIndex(2)  # صفوف متوازية
 w.run_layout(True)
 flush(w)
 check(w.project.params.mode == "grid", "تغيير الطريقة إلى شبكة")
@@ -281,6 +282,50 @@ MSGS.clear()
 w.open_design(os.path.join(SAMPLES, "letters_mm.dxf"))
 wait_import(w)
 check(not any("إطار" in m[1] for m in MSGS), "لا سؤال عن الإطار لتصميم عادي")
+
+print("13c) أداة التنظيف")
+from ledplanner.importers import import_file
+from ledplanner.ui_dialogs import CleanupDialog
+res = import_file(os.path.join(SAMPLES, "framed.dxf"))
+dlg = CleanupDialog(res.polys, res.frame, w)
+check(not dlg.items[0].keep, "استبعاد الإطار تلقائياً في أداة التنظيف")
+check(len(dlg.result_letters()) == 3, f"بعد التنظيف 3 حروف ({len(dlg.result_letters())})")
+dlg.r_h.setChecked(True)
+dlg.sh.setValue(500)
+from ledplanner.geometry import letters_bounds as _lb
+b = _lb(dlg.result_letters())
+check(abs((b[3] - b[1]) - 500) < 0.5, f"تحجيم إلى ارتفاع 500 مم ({b[3] - b[1]:.1f})")
+dlg.toggle_item(dlg.items[1])
+check(len(dlg.result_letters()) == 2, "استبعاد حرف بالنقر")
+dlg.keep_all()
+dlg.close()
+
+print("13d) السلاسل وألوان المحوّلات")
+w.dirty = False
+w.open_design(os.path.join(SAMPLES, "letters_mm.dxf"))
+wait_import(w)
+w.run_layout(False)
+flush(w)
+check(len(w.wire_items) == len(w._runs) and len(w._runs) > 0, f"رسم {len(w._runs)} سلسلة")
+check(all(it.psu >= 0 for it in w.module_items()), "كل وحدة ملوّنة بمحوّلها")
+for k in range(w.cb_scheme.count()):
+    w.cb_scheme.setCurrentIndex(k)
+    flush(w)
+    check(sum(a.modules for a in w._plan.assignments) == len(w.module_items()), f"طريقة التحميل {k + 1} سليمة")
+w.cb_scheme.setCurrentIndex(0)
+flush(w)
+w.scene.clearSelection()
+w.tbl_psu.clearSelection()
+from PySide6.QtCore import QItemSelectionModel
+w.tbl_psu.setFocus()
+w.tbl_psu.setCurrentCell(0, 0, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+app.processEvents()
+check(len(w.selected_modules()) == w._plan.assignments[0].modules, "اختيار محوّل يحدد وحداته")
+w.a_wires.setChecked(False); w.toggle_wires()
+check(len(w.wire_items) == 0, "إخفاء الأسلاك")
+w.a_wires.setChecked(True); w.toggle_wires()
+w.sp_mpm.setValue(12.5)
+check(abs(w.sp_spacing.value() - 80) < 0.1, "الكثافة ← المسافة")
 
 print("14) نافذة المكتبة")
 from ledplanner.ui_dialogs import LibraryDialog

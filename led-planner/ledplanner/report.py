@@ -25,7 +25,8 @@ def _money(v: float, cur: str) -> str:
 
 
 def build_html(*, img_w=1000, title, customer, company, spec, plan: PowerPlan, quote: Quote, currency, dims,
-               letter_names, notes="", params_desc="") -> str:
+               letter_names, notes="", params_desc="", job_no="", designer="", area_m2=0.0, scheme_name="",
+               psu_colors=None) -> str:
     e = html.escape
     today = datetime.date.today().strftime("%Y/%m/%d")
     th = f'style="background:{DARK}; color:white; padding:4px;"'
@@ -38,14 +39,17 @@ def build_html(*, img_w=1000, title, customer, company, spec, plan: PowerPlan, q
                     f"<td{warn} align='center'>{s.count}</td>"
                     f"<td align='center'>{s.watts:.1f}</td><td align='center'>{s.runs}</td></tr>")
     psu_rows = []
+    psu_colors = psu_colors or []
     for a in plan.assignments:
-        psu_rows.append(f"<tr><td {td} align='center'>{a.number}</td><td {td}>{e(a.psu.name)}</td>"
+        col = psu_colors[(a.number - 1) % len(psu_colors)] if psu_colors else "#FFFFFF"
+        psu_rows.append(f"<tr><td {td} align='center' style='background:{col}; color:white;'><b>{a.number}</b></td>"
+                        f"<td {td}>{e(a.psu.name)}</td>"
                         f"<td {td}>{e('، '.join(a.letters))}</td><td align='center'>{a.modules}</td>"
                         f"<td align='center'>{a.watts:.1f}</td><td align='center'>{a.load_pct:.0f}%</td></tr>")
     q = quote
     quote_rows = [
         ("وحدات LED — " + e(spec.name), q.modules_qty, _money(q.module_price, currency), _money(q.modules_total, currency)),
-        ("محوّلات — " + (e(plan.psu.name) if plan.psu else "-"), q.psu_qty, _money(q.psu_price, currency), _money(q.psu_total, currency)),
+        ("محوّلات — " + e(plan.psu_summary()), q.psu_qty, _money(q.psu_price, currency), _money(q.psu_total, currency)),
     ]
     if q.extras > 0:
         quote_rows.append(("مواد وأجور أخرى", "", "", _money(q.extras, currency)))
@@ -64,10 +68,13 @@ def build_html(*, img_w=1000, title, customer, company, spec, plan: PowerPlan, q
 <table width="100%" cellspacing="0" cellpadding="6" style="background:{ACCENT}; color:white;">
 <tr><td align="right"><span style="font-size:16pt; font-weight:bold;">تقرير إضاءة LED وعرض سعر</span><br/>
 {e(company) + ' — ' if company else ''}التاريخ: {today}</td></tr></table>
-<p><b>المشروع:</b> {e(title) or '-'} &nbsp;&nbsp;&nbsp; <b>الزبون:</b> {e(customer) or '-'}<br/>
+<p><b>المشروع:</b> {e(title) or '-'} &nbsp;&nbsp;&nbsp; <b>الزبون:</b> {e(customer) or '-'}
+&nbsp;&nbsp;&nbsp; <b>رقم العمل:</b> {e(job_no) or '-'} &nbsp;&nbsp;&nbsp; <b>المصمم:</b> {e(designer) or '-'}<br/>
 <b>أبعاد التصميم:</b> {dims[0]:.0f} × {dims[1]:.0f} مم &nbsp;&nbsp;&nbsp; <b>عدد الحروف/الأشكال:</b> {len(plan.letters)}<br/>
 <b>الوحدة:</b> {e(spec.name)} — {spec.length:g}×{spec.width:g} مم، {spec.watts:g} واط، {spec.voltage:g} فولت<br/>
-<b>إعدادات التوزيع:</b> {e(params_desc)}</p>
+<b>إعدادات التوزيع:</b> {e(params_desc)}<br/>
+<b>تحميل المحوّلات:</b> {e(scheme_name)} &nbsp;&nbsp;&nbsp; <b>المساحة:</b> {area_m2:.2f} م²
+&nbsp;&nbsp;&nbsp; <b>الكثافة:</b> {(plan.total_modules / area_m2 if area_m2 > 0 else 0):.0f} وحدة/م²</p>
 <p align="center"><img src="layout.png" width="@@IMGW@@"/></p>
 
 <h3 style="color:{ACCENT};">الملخص</h3>
@@ -76,7 +83,7 @@ def build_html(*, img_w=1000, title, customer, company, spec, plan: PowerPlan, q
 <td {th}>عدد المحوّلات</td><td {th}>عدد السلاسل</td></tr>
 <tr><td align="center"><b>{plan.total_modules}</b></td><td align="center"><b>{plan.total_watts:.1f} واط</b></td>
 <td align="center">{plan.total_amps:.2f} أمبير</td>
-<td align="center"><b>{plan.psu_count}</b> × {e(plan.psu.name) if plan.psu else '-'}</td>
+<td align="center"><b>{e(plan.psu_summary())}</b></td>
 <td align="center">{plan.total_runs}</td></tr></table>
 {plan_note}{empty_note}
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsSimpleTextItem,
                                QGraphicsView)
@@ -21,6 +21,19 @@ C_MOD_SEL_FILL = QColor("#FFD199")
 C_MOD_SEL_EDGE = QColor("#C0392B")
 C_LED = QColor("#F39C12")
 C_NUMBER = QColor("#8E44AD")
+C_WIRE = QColor("#4A4A4A")
+C_RULER_BG = QColor("#F4F1EC")
+C_RULER_FG = QColor("#5D4037")
+
+# ألوان المحوّلات (بدون أزرق)
+PSU_COLORS = [QColor(c) for c in ("#E67E22", "#27AE60", "#C0392B", "#8E44AD", "#D4AC0D", "#A04000",
+                                    "#E91E63", "#6D4C41", "#7CB342", "#FF7043", "#AD1457", "#827717")]
+
+
+def psu_color(i: int) -> QColor:
+    if i is None or i < 0:
+        return QColor("#FFFFFF")
+    return PSU_COLORS[i % len(PSU_COLORS)]
 
 
 def polygon_path(poly) -> QPainterPath:
@@ -68,9 +81,12 @@ class LetterItem(QGraphicsPathItem):
 
 
 class ModuleItem(QGraphicsItem):
-    def __init__(self, spec: ModuleSpec, x: float, y: float, angle: float):
+    def __init__(self, spec: ModuleSpec, x: float, y: float, angle: float, path: int = -1, pos: float = 0.0):
         super().__init__()
         self.spec = spec
+        self.path = path
+        self.pos_on_path = pos
+        self.psu = -1
         self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable)
         self.setPos(x, -y)
         self.setRotation(-angle)
@@ -80,6 +96,11 @@ class ModuleItem(QGraphicsItem):
     # بيانات النموذج (y للأعلى)
     def model(self):
         return self.pos().x(), -self.pos().y(), -self.rotation()
+
+    def set_psu(self, k: int):
+        if k != self.psu:
+            self.psu = k
+            self.update()
 
     def set_spec(self, spec: ModuleSpec):
         self.prepareGeometryChange()
@@ -103,7 +124,14 @@ class ModuleItem(QGraphicsItem):
         pen = QPen(C_MOD_SEL_EDGE if sel else C_MOD_EDGE, 2.0 if sel else 1.0)
         pen.setCosmetic(True)
         painter.setPen(pen)
-        painter.setBrush(QBrush(C_MOD_SEL_FILL if sel else C_MOD_FILL))
+        if sel:
+            fill = C_MOD_SEL_FILL
+        elif self.psu >= 0:
+            fill = QColor(psu_color(self.psu))
+            fill.setAlpha(110)
+        else:
+            fill = C_MOD_FILL
+        painter.setBrush(QBrush(fill))
         r = min(hw, 6.0)
         painter.drawRoundedRect(QRectF(-hl, -hw, 2 * hl, 2 * hw), r, r)
         lod = option.levelOfDetailFromTransform(painter.worldTransform())
@@ -163,6 +191,78 @@ class LayoutView(QGraphicsView):
         new = cur * f
         if 0.002 <= new <= 200:
             self.scale(f, f)
+            self.viewport().update()
+
+    RULER = 22
+    show_rulers = True
+
+    def drawForeground(self, painter, rect):
+        if not self.show_rulers:
+            return
+        painter.save()
+        painter.resetTransform()
+        vp = self.viewport().rect()
+        R = self.RULER
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(C_RULER_BG))
+        painter.drawRect(QRectF(0, 0, vp.width(), R))
+        painter.drawRect(QRectF(0, 0, R, vp.height()))
+        scale = self.transform().m11()
+        if scale <= 0:
+            painter.restore()
+            return
+        # خطوة التدريج المناسبة (مم)
+        target_px = 80
+        raw = target_px / scale
+        steps = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000]
+        step = next((st for st in steps if st >= raw), steps[-1])
+        pen = QPen(C_RULER_FG)
+        painter.setPen(pen)
+        f = painter.font()
+        f.setPointSizeF(7.5)
+        painter.setFont(f)
+        tl = self.mapToScene(0, 0)
+        br = self.mapToScene(vp.width(), vp.height())
+        # أفقي (X)
+        x = math.floor(tl.x() / step) * step
+        while x <= br.x():
+            px = self.mapFromScene(QPointF(x, 0)).x()
+            if px > R:
+                painter.drawLine(QLineF(px, R - 8, px, R))
+                painter.drawText(QPointF(px + 2, R - 10), f"{x / 10:g}" if step >= 10 else f"{x:g}")
+            for k in range(1, 5):
+                sx = self.mapFromScene(QPointF(x + k * step / 5, 0)).x()
+                if sx > R:
+                    painter.drawLine(QLineF(sx, R - 3, sx, R))
+            x += step
+        # عمودي (Y للأعلى)
+        y_top, y_bot = -tl.y(), -br.y()
+        y = math.floor(y_bot / step) * step
+        while y <= y_top:
+            py = self.mapFromScene(QPointF(0, -y)).y()
+            if py > R:
+                painter.drawLine(QLineF(R - 8, py, R, py))
+                painter.save()
+                painter.translate(R - 10, py - 2)
+                painter.rotate(-90)
+                painter.drawText(QPointF(0, 0), f"{y / 10:g}" if step >= 10 else f"{y:g}")
+                painter.restore()
+            for k in range(1, 5):
+                sy = self.mapFromScene(QPointF(0, -(y + k * step / 5))).y()
+                if sy > R:
+                    painter.drawLine(QLineF(R - 3, sy, R, sy))
+            y += step
+        painter.setBrush(QBrush(C_RULER_BG))
+        painter.setPen(Qt.NoPen)
+        painter.drawRect(QRectF(0, 0, R, R))
+        painter.setPen(QPen(C_RULER_FG))
+        painter.drawText(QRectF(0, 0, R, R), Qt.AlignCenter, "سم" if step >= 10 else "مم")
+        painter.restore()
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        if self.show_rulers:
+            self.viewport().update()
 
     def wheelEvent(self, e):
         d = e.angleDelta().y()
@@ -221,6 +321,44 @@ class LayoutView(QGraphicsView):
             e.accept()
             return
         super().keyPressEvent(e)
+
+
+def make_wire_item(points, color: QColor):
+    """خط السلسلة بين مراكز الوحدات."""
+    from PySide6.QtWidgets import QGraphicsPathItem as _P
+    path = QPainterPath()
+    if not points:
+        return None
+    path.moveTo(points[0][0], -points[0][1])
+    for x, y in points[1:]:
+        path.lineTo(x, -y)
+    it = _P(path)
+    pen = QPen(color, 1.3)
+    pen.setCosmetic(True)
+    it.setPen(pen)
+    it.setZValue(8)
+    it.setAcceptedMouseButtons(Qt.NoButton)
+    # بداية السلسلة: دائرة صغيرة
+    from PySide6.QtWidgets import QGraphicsEllipseItem as _E
+    r = 5.0
+    dot = _E(points[0][0] - r, -points[0][1] - r, 2 * r, 2 * r, it)
+    dot.setBrush(QBrush(color))
+    dot.setPen(Qt.NoPen)
+    return it
+
+
+def make_count_item(text: str, x: float, y_top: float, size_mm: float):
+    t = QGraphicsSimpleTextItem(text)
+    f = QFont()
+    f.setBold(True)
+    f.setPointSizeF(max(1.0, size_mm))
+    t.setFont(f)
+    t.setBrush(QBrush(QColor("#A04000")))
+    br = t.boundingRect()
+    t.setPos(x - br.width() / 2.0, -y_top + size_mm * 0.4)
+    t.setZValue(6)
+    t.setAcceptedMouseButtons(Qt.NoButton)
+    return t
 
 
 def make_number_item(text: str, x: float, y: float, size_mm: float) -> QGraphicsSimpleTextItem:

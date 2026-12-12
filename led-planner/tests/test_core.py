@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shapely.geometry import Point, Polygon, box
 
 from ledplanner.geometry import loops_to_letters, chain_segments
-from ledplanner.layout import LayoutParams, layout_letter, module_rect, MODE_GRID, MODE_CONTOUR
+from ledplanner.layout import LayoutParams, layout_letter, module_rect, MODE_GRID, MODE_CONTOUR, MODE_STROKE
 from ledplanner.library import DEFAULT_MODULES, ModuleSpec
 from ledplanner.power import build_plan, build_quote, PSUSpec
 from make_samples import text_loops
@@ -60,7 +60,7 @@ print(f"عدد الأشكال: {len(shapes)}")
 t0 = time.time()
 total = 0
 for spec in DEFAULT_MODULES:
-    for mode in (MODE_CONTOUR, MODE_GRID):
+    for mode in ((MODE_STROKE, MODE_CONTOUR, MODE_GRID) if spec is DEFAULT_MODULES[0] else (MODE_CONTOUR, MODE_GRID)):
         for ang in ((0, 30) if mode == MODE_GRID else (0,)):
             p = LayoutParams(spacing=spec.spacing, row_spacing=spec.row_spacing, edge_margin=spec.edge_margin,
                              mode=mode, grid_angle=ang)
@@ -81,6 +81,43 @@ m = layout_letter(big, DEFAULT_MODULES[0], LayoutParams(), 0)
 dt = time.time() - t
 print(f"حرف بارتفاع 5 متر: {len(m)} وحدة في {dt:.2f} ث")
 check(dt < 20, "الأداء مقبول")
+
+# طريقة عرض الضربة: صف وسطي واحد في الضربة الضيقة، وصفان في العريضة
+from ledplanner.layout import Placed
+spec0 = DEFAULT_MODULES[0]
+p0 = LayoutParams(spacing=100, row_spacing=90, edge_margin=25, mode=MODE_STROKE)
+narrow = box(0, 0, 1000, 80)     # أضيق من 2×25+90=140 ← صف واحد
+wide = box(0, 0, 1000, 200)      # أعرض ← صفّان
+mn = layout_letter(narrow, spec0, p0, 0)
+mw = layout_letter(wide, spec0, p0, 0)
+ys_n = sorted(set(round(m.y) for m in mn))
+ys_w = sorted(set(round(m.y) for m in mw))
+print("شريط ضيق:", len(mn), "وحدة، صفوف عند y =", ys_n)
+print("شريط عريض:", len(mw), "وحدة، صفوف عند y =", ys_w[:6])
+check(len(ys_n) == 1 and abs(ys_n[0] - 40) <= 1, "الضربة الضيقة: صف واحد في المنتصف")
+check(8 <= len(mn) <= 11, f"عدد وحدات الصف الواحد معقول ({len(mn)})")
+check(any(abs(y - 25) <= 2 for y in ys_w) and any(abs(y - 175) <= 2 for y in ys_w), "الضربة العريضة: صفّان على بعد 25 مم من الحافتين")
+
+# السلاسل وتحميل المحوّلات
+from ledplanner.runs import build_runs
+from ledplanner.power import load_power, SCHEMES
+from ledplanner.library import DEFAULT_PSUS
+L = loops_to_letters(text_loops("POWER", 900))
+mods = []
+for i, l in enumerate(L):
+    mods += layout_letter(l, spec0, LayoutParams(), i)
+runs = build_runs(mods, spec0.max_per_run)
+check(sorted(i for r in runs for i in r) == list(range(len(mods))), "كل وحدة في سلسلة واحدة فقط")
+check(all(len(r) <= spec0.max_per_run for r in runs), "لا سلسلة أطول من الحد")
+check(all(len({mods[i].letter for i in r}) == 1 for r in runs), "السلسلة لا تخرج من حرفها")
+for sc, name in SCHEMES:
+    pl = load_power(mods, runs, len(L), spec0, DEFAULT_PSUS, 80, sc)
+    check(sum(a.modules for a in pl.assignments) == len(mods), f"{name}: كل الوحدات محمّلة")
+    check(len(pl.module_psu) == len(mods), f"{name}: لكل وحدة محوّل")
+    check(all(a.watts <= a.psu.watts * 0.8 + 1e-9 for a in pl.assignments), f"{name}: لا تحميل زائد")
+    if sc.startswith("letter"):
+        check(all(len(set(a.letters)) == 1 for a in pl.assignments), f"{name}: كل محوّل لحرف واحد")
+    print(f"  {name}: {pl.psu_summary()}")
 
 # ربط المقاطع
 segs = [[(0, 0), (10, 0)], [(10, 10), (10, 0)], [(0, 10), (10, 10)], [(0, 0), (0, 10.0001)]]

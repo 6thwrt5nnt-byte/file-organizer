@@ -1,4 +1,4 @@
-"""النافذة الرئيسية للبرنامج."""
+"""النافذة الرئيسية للبرنامج (الإصدار 2 — بتصميم وسير عمل مشابه لـ LED Wizard)."""
 from __future__ import annotations
 
 import copy
@@ -7,25 +7,32 @@ import os
 import traceback
 
 from PySide6.QtCore import QRectF, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QImage, QKeySequence, QPainter
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QGraphicsScene, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QImage, QKeySequence, QPainter, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDockWidget, QDoubleSpinBox,
+                               QFileDialog, QFormLayout, QGraphicsScene, QGroupBox, QHeaderView, QLabel,
                                QLineEdit, QMainWindow, QMessageBox, QProgressDialog, QPushButton, QScrollArea,
-                               QSpinBox, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget)
+                               QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QToolBar, QVBoxLayout,
+                               QWidget, QHBoxLayout)
 
 from . import __version__
 from .geometry import letters_bounds, transform_letters
 from .importers import ImportErrorAr, import_file
-from .layout import MODE_CONTOUR, MODE_GRID, LayoutParams, Placed, assign_letters, layout_letter, nearest_edge_angle
-from .library import ModuleSpec, Settings, load_settings, save_settings
-from .power import build_plan, build_quote
+from .layout import (MODE_CONTOUR, MODE_GRID, MODE_STROKE, LayoutParams, Placed, assign_letters,
+                     layout_letter, nearest_edge_angle)
+from .library import Settings, load_settings, save_settings
+from .power import SCHEME_RUNS, SCHEMES, build_quote, load_power
 from .project import PROJECT_EXT, Project, export_dxf, load_project, save_project
 from .report import build_html, write_pdf
-from .ui_canvas import LayoutView, LetterItem, ModuleItem, make_number_item
-from .ui_dialogs import HelpDialog, LibraryDialog, ScaleDialog
+from .runs import build_runs
+from .ui_canvas import (LayoutView, LetterItem, ModuleItem, make_count_item, make_number_item, make_wire_item,
+                        psu_color)
+from .ui_dialogs import CleanupDialog, HelpDialog, LibraryDialog, ScaleDialog
 
 APP_TITLE = "مخطِّط LED — LED Planner"
 UNDO_LIMIT = 60
+MODES = [(MODE_STROKE, "حسب عرض الضربة (PowerFlow)"),
+         (MODE_CONTOUR, "صفوف موازية للحافة فقط"),
+         (MODE_GRID, "صفوف مستقيمة متوازية (صندوق)")]
 
 
 class ImportThread(QThread):
@@ -57,6 +64,12 @@ def _dspin(lo, hi, val, suffix=" مم", dec=1, step=1.0):
     return s
 
 
+def _swatch(color: QColor, size=14) -> QIcon:
+    pm = QPixmap(size, size)
+    pm.fill(color)
+    return QIcon(pm)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -72,9 +85,13 @@ class MainWindow(QMainWindow):
         self._import_thread = None
         self.letter_items = []
         self.number_items = []
+        self.count_items = []
+        self.wire_items = []
         self._plan = None
         self._quote = None
+        self._runs = []
         self._layout_done = False
+        self.show_wires = True
 
         self.scene = QGraphicsScene(self)
         self.scene.setItemIndexMethod(QGraphicsScene.BspTreeIndex)
@@ -83,13 +100,12 @@ class MainWindow(QMainWindow):
 
         self.stats_timer = QTimer(self)
         self.stats_timer.setSingleShot(True)
-        self.stats_timer.setInterval(120)
+        self.stats_timer.setInterval(150)
         self.stats_timer.timeout.connect(self.update_stats)
 
         self._build_actions()
-        self._build_settings_dock()
-        self._build_summary_dock()
-        self.statusBar().showMessage("افتح تصميماً (DXF أو SVG أو CDR) للبدء")
+        self._build_tabs()
+        self.statusBar().showMessage("افتح تصميماً (DXF أو SVG أو CDR) للبدء — Ctrl+O")
         self.coord_label = QLabel("")
         self.statusBar().addPermanentWidget(self.coord_label)
 
@@ -100,12 +116,12 @@ class MainWindow(QMainWindow):
         self.view.deletePressed.connect(self.delete_selected)
         self.scene.selectionChanged.connect(self._on_selection)
 
-        self.resize(1400, 860)
+        self.resize(1440, 880)
         self._refresh_title()
         self._refresh_undo_actions()
         self.update_stats()
 
-    # ================================================================ بناء الواجهة
+    # ================================================================ الأوامر والقوائم
     def _act(self, text, slot, shortcut=None, tip=None, checkable=False):
         a = QAction(text, self)
         if shortcut:
@@ -119,52 +135,65 @@ class MainWindow(QMainWindow):
         return a
 
     def _build_actions(self):
-        self.a_open = self._act("فتح تصميم", self.open_design, "Ctrl+O", "فتح ملف DXF أو SVG أو CDR")
+        self.a_open = self._act("فتح تصميم", self.open_design, "Ctrl+O", "استيراد DXF أو SVG أو CDR")
         self.a_open_proj = self._act("فتح مشروع", self.open_project, "Ctrl+Shift+O", "فتح مشروع محفوظ (.ledp)")
         self.a_save = self._act("حفظ", self.save_project, "Ctrl+S", "حفظ المشروع")
         self.a_save_as = self._act("حفظ باسم...", self.save_project_as, "Ctrl+Shift+S")
-        self.a_export_dxf = self._act("تصدير DXF", self.export_dxf, None, "تصدير الحروف والوحدات إلى DXF للورشة")
+        self.a_export_dxf = self._act("تصدير DXF", self.export_dxf, None, "تصدير الحروف والوحدات والأسلاك إلى DXF")
         self.a_export_png = self._act("تصدير صورة", self.export_png, None, "حفظ المخطط كصورة PNG")
-        self.a_report = self._act("تقرير وعرض سعر PDF", self.export_report, "Ctrl+P", "إنشاء تقرير فني وعرض سعر PDF")
+        self.a_report = self._act("تقرير وعرض سعر PDF", self.export_report, "Ctrl+P", "التقرير الفني وعرض السعر")
         self.a_exit = self._act("خروج", self.close, "Ctrl+Q")
 
-        self.a_select = self._act("تحديد", lambda: self.set_tool(0), "V", "تحديد وتحريك الوحدات", True)
-        self.a_add = self._act("إضافة وحدة", lambda: self.set_tool(1), "A", "انقر داخل الحرف لإضافة وحدة", True)
+        self.a_select = self._act("تحديد", lambda: self.set_tool(0), "V", "تحديد وتحريك (V)", True)
+        self.a_add = self._act("إضافة وحدة", lambda: self.set_tool(1), "A", "انقر داخل الحرف لإضافة وحدة (A)", True)
         grp = QActionGroup(self)
         grp.addAction(self.a_select)
         grp.addAction(self.a_add)
         self.a_select.setChecked(True)
 
-        self.a_rot90 = self._act("تدوير 90°", lambda: self.rotate_selected(90), "R")
-        self.a_rot15 = self._act("تدوير 15°", lambda: self.rotate_selected(15), "Shift+R")
+        self.a_rot90 = self._act("تدوير 90°", lambda: self.rotate_selected(90), "R", "تدوير المحدد 90° (R)")
+        self.a_rot15 = self._act("تدوير 15°", lambda: self.rotate_selected(15), "Shift+R", "تدوير 15° (Shift+R)")
         self.a_rotm15 = self._act("تدوير -15°", lambda: self.rotate_selected(-15), "Ctrl+R")
-        self.a_delete = self._act("حذف المحدد", self.delete_selected, None, "حذف الوحدات (أو الحروف) المحددة")
+        self.a_delete = self._act("حذف", self.delete_selected, None, "حذف المحدد (Delete)")
         self.a_select_all = self._act("تحديد كل الوحدات", self.select_all_modules, "Ctrl+A")
         self.a_undo = self._act("تراجع", self.undo, "Ctrl+Z")
         self.a_redo = self._act("إعادة", self.redo, "Ctrl+Y")
-        self.a_fit = self._act("ملاءمة العرض", self.view.zoom_fit, "F")
+        self.a_fit = self._act("ملاءمة", self.view.zoom_fit, "F", "ملاءمة العرض (F)")
         self.a_zoom_in = self._act("تكبير", lambda: self.view.zoom_by(1.25), "Ctrl+=")
         self.a_zoom_out = self._act("تصغير", lambda: self.view.zoom_by(0.8), "Ctrl+-")
-        self.a_scale = self._act("تحجيم التصميم", self.scale_design, None, "تغيير أبعاد التصميم")
-        self.a_unframe = self._act("إزالة الإطار الخارجي", self.remove_frame, None,
-                                   "إذا ظهرت الحروف كفتحات داخل شكل كبير، أزِل الشكل الخارجي")
-        self.a_library = self._act("المكتبة والإعدادات", self.open_library, None, "تعديل الوحدات والمحوّلات والأسعار")
+        self.a_cleanup = self._act("تنظيف التصميم", self.cleanup_design, "F11", "اختيار الأشكال وتحجيمها (F11)")
+        self.a_scale = self._act("تحجيم", self.scale_design, None, "تغيير أبعاد التصميم")
+        self.a_populate = self._act("توزيع الكل", lambda: self.run_layout(False), "F5", "توزيع تلقائي لكل الحروف (F5)")
+        self.a_repop = self._act("إعادة توزيع المحدد", lambda: self.run_layout(True), "`",
+                                 "إعادة توزيع الحروف المحددة (`)")
+        self.a_wires = self._act("إظهار الأسلاك", self.toggle_wires, "W", "إظهار/إخفاء خطوط السلاسل (W)", True)
+        self.a_wires.setChecked(True)
+        self.a_rulers = self._act("المساطر", self.toggle_rulers, None, "إظهار/إخفاء المساطر", True)
+        self.a_rulers.setChecked(True)
+        self.a_library = self._act("المكتبة والإعدادات", self.open_library, None, "الوحدات والمحوّلات والأسعار")
         self.a_help = self._act("مساعدة", lambda: HelpDialog(self).exec(), "F1")
         self.a_about = self._act("حول البرنامج", self.about)
 
-        tb = QToolBar("الأدوات")
-        tb.setObjectName("main_toolbar")
-        tb.setIconSize(QSize(16, 16))
-        tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        tb.setMovable(False)
-        for a in (self.a_open, self.a_open_proj, self.a_save, None, self.a_select, self.a_add, None,
-                  self.a_rot90, self.a_rot15, self.a_delete, None, self.a_undo, self.a_redo, None,
-                  self.a_fit, self.a_scale, None, self.a_export_dxf, self.a_report, None, self.a_library, self.a_help):
-            if a is None:
-                tb.addSeparator()
-            else:
-                tb.addAction(a)
-        self.addToolBar(Qt.TopToolBarArea, tb)
+        top = QToolBar("ملف")
+        top.setObjectName("file_toolbar")
+        top.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        top.setMovable(False)
+        for a in (self.a_open, self.a_open_proj, self.a_save, None, self.a_undo, self.a_redo, None,
+                  self.a_cleanup, self.a_populate, None, self.a_report, self.a_export_dxf, None,
+                  self.a_library, self.a_help):
+            top.addSeparator() if a is None else top.addAction(a)
+        self.addToolBar(Qt.TopToolBarArea, top)
+
+        box = QToolBar("الأدوات")
+        box.setObjectName("toolbox")
+        box.setOrientation(Qt.Vertical)
+        box.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        box.setMovable(False)
+        for a in (self.a_select, self.a_add, None, self.a_rot90, self.a_rot15, self.a_delete, None,
+                  self.a_repop, None, self.a_fit, self.a_zoom_in, self.a_zoom_out, None, self.a_wires,
+                  self.a_rulers, None, self.a_scale):
+            box.addSeparator() if a is None else box.addAction(a)
+        self.addToolBar(Qt.LeftToolBarArea, box)
 
         mb = self.menuBar()
         m = mb.addMenu("ملف")
@@ -173,11 +202,16 @@ class MainWindow(QMainWindow):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("تحرير")
         for a in (self.a_undo, self.a_redo, None, self.a_select, self.a_add, None, self.a_select_all,
-                  self.a_delete, None, self.a_rot90, self.a_rot15, self.a_rotm15, None, self.a_scale,
-                  self.a_unframe):
+                  self.a_delete, None, self.a_rot90, self.a_rot15, self.a_rotm15):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("عرض")
-        for a in (self.a_fit, self.a_zoom_in, self.a_zoom_out):
+        for a in (self.a_fit, self.a_zoom_in, self.a_zoom_out, None, self.a_wires, self.a_rulers):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("التصميم")
+        for a in (self.a_cleanup, self.a_scale):
+            m.addAction(a)
+        m = mb.addMenu("التوزيع")
+        for a in (self.a_populate, self.a_repop):
             m.addAction(a)
         m = mb.addMenu("أدوات")
         m.addAction(self.a_library)
@@ -185,30 +219,91 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_help)
         m.addAction(self.a_about)
 
-    def _build_settings_dock(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
+    # ---------------------------------------------------------------- التبويبات
+    def _scroll(self, w):
+        sa = QScrollArea()
+        sa.setWidget(w)
+        sa.setWidgetResizable(True)
+        return sa
 
-        g = QGroupBox("الوحدة")
-        f = QFormLayout(g)
+    def _build_propbar(self):
+        """شريط خصائص التوزيع أعلى الرسم — مثل PowerFlow Property Bar في LED Wizard."""
+        pb = QToolBar("خصائص التوزيع")
+        pb.setObjectName("prop_bar")
+        pb.setMovable(False)
         self.cb_module = QComboBox()
         self.cb_module.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.cb_module.setMinimumContentsLength(18)
-        self.lbl_module = QLabel()
-        self.lbl_module.setWordWrap(True)
-        f.addRow(self.cb_module)
-        f.addRow(self.lbl_module)
-        lay.addWidget(g)
-
-        g = QGroupBox("التوزيع")
-        f = QFormLayout(g)
+        self.cb_module.setMinimumContentsLength(22)
         self.cb_mode = QComboBox()
-        self.cb_mode.addItem("على امتداد الحافة", MODE_CONTOUR)
-        self.cb_mode.addItem("شبكة منتظمة", MODE_GRID)
+        for key, name in MODES:
+            self.cb_mode.addItem(name, key)
         prm = self.project.params
         self.sp_spacing = _dspin(5, 2000, prm.spacing)
+        self.sp_mpm = _dspin(0.5, 200, 1000.0 / prm.spacing, " و/م", 2, 0.25)
         self.sp_rows = _dspin(5, 2000, prm.row_spacing)
         self.sp_edge = _dspin(0, 1000, prm.edge_margin)
+        for wdg in (self.sp_spacing, self.sp_rows, self.sp_edge):
+            wdg.setMaximumWidth(95)
+        self.sp_mpm.setMaximumWidth(100)
+
+        def lab(t):
+            l = QLabel(t)
+            l.setContentsMargins(6, 0, 2, 0)
+            return l
+        pb.addWidget(lab("الوحدة:"))
+        pb.addWidget(self.cb_module)
+        pb.addWidget(lab("الطريقة:"))
+        pb.addWidget(self.cb_mode)
+        pb.addSeparator()
+        pb.addWidget(lab("المسافة:"))
+        pb.addWidget(self.sp_spacing)
+        pb.addWidget(lab("الكثافة:"))
+        pb.addWidget(self.sp_mpm)
+        pb.addWidget(lab("بين الصفوف:"))
+        pb.addWidget(self.sp_rows)
+        pb.addWidget(lab("عن الحافة:"))
+        pb.addWidget(self.sp_edge)
+        pb.addSeparator()
+        for text, slot in (("توزيع المحدد", lambda: self.run_layout(True)),
+                           ("توزيع الكل", lambda: self.run_layout(False)),
+                           ("مسح", lambda: self.clear_modules(True)),
+                           ("مسح الكل", lambda: self.clear_modules(False))):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            if text == "توزيع الكل":
+                b.setStyleSheet("QPushButton{background:#D35400;color:white;font-weight:bold;padding:3px 10px;}")
+            pb.addWidget(b)
+        self.addToolBarBreak(Qt.TopToolBarArea)
+        self.addToolBar(Qt.TopToolBarArea, pb)
+
+    def _build_tabs(self):
+        self._build_propbar()
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._scroll(self._tab_powerflow()), "PowerFlow")
+        self.tabs.addTab(self._tab_power(), "المحوّلات")
+        self.tabs.addTab(self._tab_summary(), "الملخص")
+        self.tabs.addTab(self._scroll(self._tab_project()), "المشروع")
+        dock = QDockWidget("لوحة التحكم", self)
+        dock.setObjectName("main_dock")
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
+        dock.setWidget(self.tabs)
+        dock.setMinimumWidth(370)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self._fill_module_combo()
+        self._fill_psu_combo()
+        self._update_module_label()
+        self._update_mode_widgets()
+
+    def _tab_powerflow(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.lbl_module = QLabel()
+        self.lbl_module.setWordWrap(True)
+        lay.addWidget(self.lbl_module)
+
+        g = QGroupBox("إعدادات إضافية")
+        f = QFormLayout(g)
+        prm = self.project.params
         self.sp_maxrows = QSpinBox()
         self.sp_maxrows.setRange(0, 500)
         self.sp_maxrows.setSpecialValueText("بلا حد")
@@ -216,23 +311,22 @@ class MainWindow(QMainWindow):
         self.sp_angle = _dspin(-90, 90, prm.grid_angle, "°", 0, 15)
         self.sp_wall = _dspin(0, 100, prm.wall_clearance)
         self.sp_gap = _dspin(0, 100, prm.min_gap)
-        f.addRow("الطريقة:", self.cb_mode)
-        f.addRow("التباعد على الصف:", self.sp_spacing)
-        f.addRow("المسافة بين الصفوف:", self.sp_rows)
-        f.addRow("بُعد الصف الأول عن الحافة:", self.sp_edge)
+        self.lbl_single = QLabel()
+        self.lbl_single.setWordWrap(True)
         f.addRow("أقصى عدد صفوف:", self.sp_maxrows)
-        f.addRow("زاوية الشبكة:", self.sp_angle)
+        f.addRow("زاوية الصفوف (صندوق):", self.sp_angle)
         f.addRow("خلوص عن الجدار:", self.sp_wall)
         f.addRow("أقل فراغ بين وحدتين:", self.sp_gap)
+        f.addRow(self.lbl_single)
         b_def = QPushButton("قيم الوحدة الافتراضية")
         b_def.clicked.connect(self._reset_params_from_spec)
         f.addRow(b_def)
         lay.addWidget(g)
 
-        self.b_layout_all = QPushButton("توزيع كل الحروف")
-        self.b_layout_all.setStyleSheet("QPushButton{background:#D35400;color:white;font-weight:bold;padding:7px;}"
+        self.b_layout_all = QPushButton("توزيع كل الحروف  (F5)")
+        self.b_layout_all.setStyleSheet("QPushButton{background:#D35400;color:white;font-weight:bold;padding:8px;}"
                                         "QPushButton:hover{background:#E67E22;}")
-        self.b_layout_sel = QPushButton("توزيع الحروف المحددة فقط")
+        self.b_layout_sel = QPushButton("إعادة توزيع الحروف المحددة  (`)")
         self.b_clear_sel = QPushButton("مسح وحدات الحروف المحددة")
         self.b_clear = QPushButton("مسح كل الوحدات")
         self.b_layout_all.clicked.connect(lambda: self.run_layout(False))
@@ -241,65 +335,66 @@ class MainWindow(QMainWindow):
         self.b_clear.clicked.connect(lambda: self.clear_modules(False))
         for b in (self.b_layout_all, self.b_layout_sel, self.b_clear_sel, self.b_clear):
             lay.addWidget(b)
+        self.lbl_pf_info = QLabel()
+        self.lbl_pf_info.setTextFormat(Qt.RichText)
+        self.lbl_pf_info.setStyleSheet("QLabel{font-family:Consolas,'DejaVu Sans Mono',monospace;"
+                                       "background:#FBF8F3;border:1px solid #E0D6C8;padding:6px;}")
+        lay.addWidget(self.lbl_pf_info)
+        lay.addStretch(1)
 
-        g = QGroupBox("الطاقة")
+        self.cb_module.currentIndexChanged.connect(self._on_module_changed)
+        for wdg in (self.sp_rows, self.sp_edge, self.sp_angle, self.sp_wall, self.sp_gap):
+            wdg.valueChanged.connect(self._on_params_changed)
+        self.sp_spacing.valueChanged.connect(self._on_spacing_changed)
+        self.sp_mpm.valueChanged.connect(self._on_mpm_changed)
+        self.sp_maxrows.valueChanged.connect(self._on_params_changed)
+        self.cb_mode.currentIndexChanged.connect(self._on_params_changed)
+        return w
+
+    def _tab_power(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        g = QGroupBox("تحميل المحوّلات")
         f = QFormLayout(g)
+        self.cb_scheme = QComboBox()
+        for key, name in SCHEMES:
+            self.cb_scheme.addItem(name, key)
         self.cb_psu = QComboBox()
         self.sp_load = _dspin(10, 100, self.settings.load_factor, " %", 0, 5)
+        f.addRow("طريقة التحميل:", self.cb_scheme)
         f.addRow("المحوّل:", self.cb_psu)
         f.addRow("أقصى تحميل:", self.sp_load)
         lay.addWidget(g)
-
-        g = QGroupBox("عرض السعر")
-        f = QFormLayout(g)
-        self.ed_title = QLineEdit()
-        self.ed_customer = QLineEdit()
-        self.sp_extras = _dspin(0, 1e12, 0, "", 0, 1000)
-        self.sp_margin = _dspin(0, 1000, 0, " %", 1, 5)
-        self.ed_notes = QLineEdit()
-        f.addRow("اسم المشروع:", self.ed_title)
-        f.addRow("الزبون:", self.ed_customer)
-        f.addRow("تكاليف أخرى:", self.sp_extras)
-        f.addRow("هامش الربح:", self.sp_margin)
-        f.addRow("ملاحظات:", self.ed_notes)
-        lay.addWidget(g)
-        lay.addStretch(1)
-
-        sa = QScrollArea()
-        sa.setWidget(w)
-        sa.setWidgetResizable(True)
-        sa.setMinimumWidth(330)
-        dock = QDockWidget("الإعدادات", self)
-        dock.setObjectName("settings_dock")
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
-        dock.setWidget(sa)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock)
-
-        self._fill_module_combo()
-        self._fill_psu_combo()
-        self.cb_module.currentIndexChanged.connect(self._on_module_changed)
-        for wdg in (self.sp_spacing, self.sp_rows, self.sp_edge, self.sp_angle, self.sp_wall, self.sp_gap):
-            wdg.valueChanged.connect(self._on_params_changed)
-        self.sp_maxrows.valueChanged.connect(self._on_params_changed)
-        self.cb_mode.currentIndexChanged.connect(self._on_params_changed)
+        self.lbl_power = QLabel()
+        self.lbl_power.setWordWrap(True)
+        self.lbl_power.setTextFormat(Qt.RichText)
+        lay.addWidget(self.lbl_power)
+        self.tbl_psu = QTableWidget(0, 5)
+        self.tbl_psu.setHorizontalHeaderLabels(["#", "المحوّل", "الحروف", "الوحدات", "الحمل"])
+        self.tbl_psu.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.tbl_psu.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.tbl_psu.verticalHeader().setVisible(False)
+        self.tbl_psu.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_psu.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_psu.setWordWrap(True)
+        self.tbl_psu.itemSelectionChanged.connect(self._on_psu_table_selection)
+        lay.addWidget(QLabel("<b>المحوّلات</b> (اختر صفاً لتحديد وحداته في الرسم)"))
+        lay.addWidget(self.tbl_psu, 1)
+        self.cb_scheme.currentIndexChanged.connect(self._on_quote_changed)
         self.cb_psu.currentIndexChanged.connect(self._on_quote_changed)
         self.sp_load.valueChanged.connect(self._on_quote_changed)
-        self.sp_extras.valueChanged.connect(self._on_quote_changed)
-        self.sp_margin.valueChanged.connect(self._on_quote_changed)
-        for ed in (self.ed_title, self.ed_customer, self.ed_notes):
-            ed.textEdited.connect(self._on_quote_changed)
-        self._update_module_label()
-        self._update_mode_widgets()
+        return w
 
-    def _build_summary_dock(self):
+    def _tab_summary(self):
         w = QWidget()
         lay = QVBoxLayout(w)
         self.lbl_totals = QLabel()
         self.lbl_totals.setWordWrap(True)
         self.lbl_totals.setTextFormat(Qt.RichText)
         lay.addWidget(self.lbl_totals)
-        self.tbl_letters = QTableWidget(0, 5)
-        self.tbl_letters.setHorizontalHeaderLabels(["الحرف", "الأبعاد (مم)", "الوحدات", "الواط", "السلاسل"])
+        self.tbl_letters = QTableWidget(0, 7)
+        self.tbl_letters.setHorizontalHeaderLabels(["الحرف", "الأبعاد (مم)", "الوحدات", "الواط", "السلاسل",
+                                                    "وحدة/م²", "المحوّل"])
         self.tbl_letters.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.tbl_letters.horizontalHeader().setStretchLastSection(True)
         self.tbl_letters.verticalHeader().setVisible(False)
@@ -307,22 +402,38 @@ class MainWindow(QMainWindow):
         self.tbl_letters.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tbl_letters.itemSelectionChanged.connect(self._on_table_selection)
         lay.addWidget(QLabel("<b>الحروف</b> (اختر صفاً لتحديد الحرف في الرسم)"))
-        lay.addWidget(self.tbl_letters, 2)
-        self.tbl_psu = QTableWidget(0, 5)
-        self.tbl_psu.setHorizontalHeaderLabels(["#", "المحوّل", "الحروف", "الوحدات", "الحمل"])
-        self.tbl_psu.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.tbl_psu.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.tbl_psu.setWordWrap(True)
-        self.tbl_psu.verticalHeader().setVisible(False)
-        self.tbl_psu.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        lay.addWidget(QLabel("<b>توزيع المحوّلات</b>"))
-        lay.addWidget(self.tbl_psu, 1)
-        dock = QDockWidget("الملخص", self)
-        dock.setObjectName("summary_dock")
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
-        dock.setWidget(w)
-        dock.setMinimumWidth(330)
-        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        lay.addWidget(self.tbl_letters, 1)
+        return w
+
+    def _tab_project(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        g = QGroupBox("بيانات المشروع (تظهر في التقرير)")
+        f = QFormLayout(g)
+        self.ed_title = QLineEdit()
+        self.ed_customer = QLineEdit()
+        self.ed_job = QLineEdit()
+        self.ed_designer = QLineEdit()
+        self.ed_notes = QLineEdit()
+        f.addRow("اسم المشروع:", self.ed_title)
+        f.addRow("الزبون:", self.ed_customer)
+        f.addRow("رقم العمل:", self.ed_job)
+        f.addRow("المصمم:", self.ed_designer)
+        f.addRow("ملاحظات:", self.ed_notes)
+        lay.addWidget(g)
+        g = QGroupBox("عرض السعر")
+        f = QFormLayout(g)
+        self.sp_extras = _dspin(0, 1e12, 0, "", 0, 1000)
+        self.sp_margin = _dspin(0, 1000, 0, " %", 1, 5)
+        f.addRow("تكاليف أخرى (هيكل، أجور...):", self.sp_extras)
+        f.addRow("هامش الربح:", self.sp_margin)
+        lay.addWidget(g)
+        lay.addStretch(1)
+        self.sp_extras.valueChanged.connect(self._on_quote_changed)
+        self.sp_margin.valueChanged.connect(self._on_quote_changed)
+        for ed in (self.ed_title, self.ed_customer, self.ed_notes, self.ed_job, self.ed_designer):
+            ed.textEdited.connect(self._on_quote_changed)
+        return w
 
     # ================================================================ المكتبة والإعدادات
     def _fill_module_combo(self):
@@ -335,7 +446,6 @@ class MainWindow(QMainWindow):
                 idx = i
         names = [m.name for m in self.settings.modules]
         if self.project.spec.name not in names:
-            # وحدة المشروع غير موجودة في المكتبة (مشروع من جهاز آخر)
             self.cb_module.addItem(self.project.spec.name + " (من المشروع)")
             idx = self.cb_module.count() - 1
         self.cb_module.setCurrentIndex(idx)
@@ -348,16 +458,20 @@ class MainWindow(QMainWindow):
         self.cb_psu.addItem("تلقائي (الأنسب)", "")
         sel = 0
         for p in self.settings.psus:
-            self.cb_psu.addItem(f"{p.name}", p.name)
+            self.cb_psu.addItem(p.name, p.name)
             if p.name == cur:
                 sel = self.cb_psu.count() - 1
         self.cb_psu.setCurrentIndex(sel)
         self.cb_psu.blockSignals(False)
+        self.cb_scheme.blockSignals(True)
+        k = next((i for i, (key, _) in enumerate(SCHEMES) if key == self.project.psu_scheme), 0)
+        self.cb_scheme.setCurrentIndex(k)
+        self.cb_scheme.blockSignals(False)
 
     def _update_module_label(self):
         s = self.project.spec
         self.lbl_module.setText(f"{s.length:g}×{s.width:g} مم — {s.watts:g} واط — {s.leds} لمبة — "
-                                f"{s.voltage:g} فولت — {s.amps:.3f} أمبير")
+                                f"{s.voltage:g} فولت — {s.amps:.3f} أمبير — أقصى {s.max_per_run} بالسلسلة")
 
     def _apply_spec_defaults_to_params(self):
         s = self.project.spec
@@ -370,7 +484,8 @@ class MainWindow(QMainWindow):
     def _params_to_widgets(self):
         p = self.project.params
         for wdg, v in ((self.sp_spacing, p.spacing), (self.sp_rows, p.row_spacing), (self.sp_edge, p.edge_margin),
-                       (self.sp_angle, p.grid_angle), (self.sp_wall, p.wall_clearance), (self.sp_gap, p.min_gap)):
+                       (self.sp_angle, p.grid_angle), (self.sp_wall, p.wall_clearance), (self.sp_gap, p.min_gap),
+                       (self.sp_mpm, 1000.0 / p.spacing)):
             wdg.blockSignals(True)
             wdg.setValue(v)
             wdg.blockSignals(False)
@@ -378,14 +493,22 @@ class MainWindow(QMainWindow):
         self.sp_maxrows.setValue(p.max_rows)
         self.sp_maxrows.blockSignals(False)
         self.cb_mode.blockSignals(True)
-        self.cb_mode.setCurrentIndex(1 if p.mode == MODE_GRID else 0)
+        k = next((i for i, (key, _) in enumerate(MODES) if key == p.mode), 0)
+        self.cb_mode.setCurrentIndex(k)
         self.cb_mode.blockSignals(False)
         self._update_mode_widgets()
 
     def _update_mode_widgets(self):
-        grid = self.cb_mode.currentData() == MODE_GRID
-        self.sp_angle.setEnabled(grid)
-        self.sp_maxrows.setEnabled(not grid)
+        mode = self.cb_mode.currentData()
+        self.sp_angle.setEnabled(mode == MODE_GRID)
+        self.sp_maxrows.setEnabled(mode != MODE_GRID)
+        p = self.project.params
+        if mode == MODE_STROKE:
+            single = 2 * p.edge_margin + p.row_spacing
+            self.lbl_single.setText(f"<span style='color:#7F8C8D'>الضربة الأضيق من <b>{single:.0f} مم</b> تأخذ صفاً "
+                                    f"وسطياً واحداً، والأعرض تأخذ صفين أو أكثر.</span>")
+        else:
+            self.lbl_single.setText("")
 
     def _reset_params_from_spec(self):
         self._apply_spec_defaults_to_params()
@@ -398,13 +521,24 @@ class MainWindow(QMainWindow):
         self._apply_spec_defaults_to_params()
         self._params_to_widgets()
         self._update_module_label()
-        for it in self.scene.items():
-            if isinstance(it, ModuleItem):
-                it.set_spec(self.project.spec)
+        for it in self.module_items():
+            it.set_spec(self.project.spec)
         self.mark_dirty()
         self.schedule_stats()
         if self.module_items():
-            self.statusBar().showMessage("تغيّرت الوحدة. اضغط «توزيع كل الحروف» لإعادة التوزيع بالمقاس الجديد.", 8000)
+            self.statusBar().showMessage("تغيّرت الوحدة. اضغط F5 لإعادة التوزيع بالمقاس الجديد.", 8000)
+
+    def _on_spacing_changed(self, v):
+        self.sp_mpm.blockSignals(True)
+        self.sp_mpm.setValue(1000.0 / max(v, 1e-6))
+        self.sp_mpm.blockSignals(False)
+        self._on_params_changed()
+
+    def _on_mpm_changed(self, v):
+        self.sp_spacing.blockSignals(True)
+        self.sp_spacing.setValue(1000.0 / max(v, 1e-6))
+        self.sp_spacing.blockSignals(False)
+        self._on_params_changed()
 
     def _on_params_changed(self, *_):
         p = self.project.params
@@ -415,18 +549,21 @@ class MainWindow(QMainWindow):
         p.grid_angle = self.sp_angle.value()
         p.wall_clearance = self.sp_wall.value()
         p.min_gap = self.sp_gap.value()
-        p.mode = self.cb_mode.currentData() or MODE_CONTOUR
+        p.mode = self.cb_mode.currentData() or MODE_STROKE
         p.sanitize()
         self._update_mode_widgets()
         self.mark_dirty()
 
     def _on_quote_changed(self, *_):
         self.project.psu_choice = self.cb_psu.currentData() or ""
+        self.project.psu_scheme = self.cb_scheme.currentData() or SCHEME_RUNS
         self.project.extras = self.sp_extras.value()
         self.project.margin_pct = self.sp_margin.value()
         self.project.title = self.ed_title.text()
         self.project.customer = self.ed_customer.text()
         self.project.notes = self.ed_notes.text()
+        self.project.job_no = self.ed_job.text()
+        self.project.designer = self.ed_designer.text()
         self.mark_dirty()
         self.schedule_stats()
 
@@ -435,7 +572,6 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             if not save_settings(self.settings):
                 QMessageBox.warning(self, "تنبيه", "تعذّر حفظ الإعدادات على القرص، ستبقى فعّالة حتى إغلاق البرنامج.")
-            # تحديث مواصفات الوحدة الحالية إن كانت بنفس الاسم
             for m in self.settings.modules:
                 if m.name == self.project.spec.name:
                     self.project.spec = copy.deepcopy(m)
@@ -454,11 +590,16 @@ class MainWindow(QMainWindow):
     def module_items(self):
         return [it for it in self.scene.items() if isinstance(it, ModuleItem)]
 
+    def _ordered_module_items(self):
+        items = self.module_items()
+        items.sort(key=lambda it: (it.path, it.pos_on_path, it.pos().x(), it.pos().y()))
+        return items
+
     def current_modules(self):
         out = []
-        for it in self.module_items():
+        for it in self._ordered_module_items():
             x, y, a = it.model()
-            out.append(Placed(x, y, a))
+            out.append(Placed(x, y, a, -1, it.path, it.pos_on_path))
         return out
 
     def rebuild_scene(self, fit=False):
@@ -466,6 +607,8 @@ class MainWindow(QMainWindow):
         self.scene.clear()
         self.letter_items = []
         self.number_items = []
+        self.count_items = []
+        self.wire_items = []
         for i, l in enumerate(self.project.letters):
             li = LetterItem(i, l)
             self.scene.addItem(li)
@@ -473,10 +616,11 @@ class MainWindow(QMainWindow):
             c = l.representative_point()
             size = max(4.0, min(60.0, math.sqrt(max(l.area, 1.0)) * 0.16))
             ni = make_number_item(str(i + 1), c.x, c.y, size)
+            ni.setOpacity(0.55)
             self.scene.addItem(ni)
             self.number_items.append(ni)
         for m in self.project.modules:
-            self.scene.addItem(ModuleItem(self.project.spec, m.x, m.y, m.angle))
+            self.scene.addItem(ModuleItem(self.project.spec, m.x, m.y, m.angle, m.path, m.pos))
         self.scene.blockSignals(False)
         b = self.scene.itemsBoundingRect()
         if not b.isEmpty():
@@ -490,31 +634,57 @@ class MainWindow(QMainWindow):
         self.stats_timer.start()
 
     def update_stats(self):
-        mods = self.current_modules()
+        items = self._ordered_module_items()
+        mods = []
+        for it in items:
+            x, y, a = it.model()
+            mods.append(Placed(x, y, a, -1, it.path, it.pos_on_path))
         letters = self.project.letters
         assign_letters(mods, letters)
-        counts = {i: 0 for i in range(len(letters))}
-        for m in mods:
-            if m.letter in counts:
-                counts[m.letter] += 1
         sizes = {}
         for i, l in enumerate(letters):
             x0, y0, x1, y1 = l.bounds
             sizes[i] = (x1 - x0, y1 - y0)
         spec = self.project.spec
-        plan = build_plan(counts, spec, self.settings.psus, self.sp_load.value(),
-                          self.project.psu_choice or None, sizes)
+        runs = build_runs(mods, spec.max_per_run) if mods else []
+        plan = load_power(mods, runs, len(letters), spec, self.settings.psus, self.sp_load.value(),
+                          self.project.psu_scheme, self.project.psu_choice or None, sizes)
         quote = build_quote(plan, spec, self.project.extras, self.project.margin_pct)
-        self._plan, self._quote = plan, quote
+        self._plan, self._quote, self._runs, self._mods_snapshot = plan, quote, runs, mods
+        counts = {s.index: s.count for s in plan.letters}
         show_empty = bool(mods) or self._layout_done
         for li in self.letter_items:
             li.set_empty(counts.get(li.index, 0) == 0 and show_empty)
 
-        # الجدول
+        # ألوان المحوّلات
+        for k, it in enumerate(items):
+            it.set_psu(plan.module_psu.get(k, -1))
+        # الأسلاك
+        for w in self.wire_items:
+            self.scene.removeItem(w)
+        self.wire_items = []
+        if self.show_wires:
+            for r in runs:
+                pts = [(mods[i].x, mods[i].y) for i in r]
+                col = QColor(psu_color(plan.module_psu.get(r[0], -1))).darker(140)
+                w = make_wire_item(pts, col)
+                if w is not None:
+                    self.scene.addItem(w)
+                    self.wire_items.append(w)
+        self._draw_overlays(mods, runs, plan, counts)
+
+        # جدول الحروف
+        letter_psu = {}
+        for a in plan.assignments:
+            for lab in a.letters:
+                letter_psu.setdefault(lab, []).append(str(a.number))
         self.tbl_letters.blockSignals(True)
         self.tbl_letters.setRowCount(len(plan.letters))
         for r, s in enumerate(plan.letters):
-            vals = [str(s.index + 1), f"{s.width:.0f} × {s.height:.0f}", str(s.count), f"{s.watts:.1f}", str(s.runs)]
+            area_m2 = letters[s.index].area / 1e6 if s.index < len(letters) else 0
+            dens = s.count / area_m2 if area_m2 > 0 else 0
+            vals = [str(s.index + 1), f"{s.width:.0f} × {s.height:.0f}", str(s.count), f"{s.watts:.1f}",
+                    str(s.runs), f"{dens:.0f}", "، ".join(letter_psu.get(str(s.index + 1), []))]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setTextAlignment(Qt.AlignCenter)
@@ -522,29 +692,167 @@ class MainWindow(QMainWindow):
                     it.setForeground(QColor("#C0392B"))
                 self.tbl_letters.setItem(r, c, it)
         self.tbl_letters.blockSignals(False)
+        # جدول المحوّلات
+        self.tbl_psu.blockSignals(True)
         self.tbl_psu.setRowCount(len(plan.assignments))
         for r, a in enumerate(plan.assignments):
-            vals = [str(a.number), f"{a.psu.watts:g}W", "، ".join(a.letters), str(a.modules), f"{a.watts:.0f}W ({a.load_pct:.0f}%)"]
+            vals = [str(a.number), f"{a.psu.watts:g}W", "، ".join(a.letters), str(a.modules),
+                    f"{a.watts:.0f}W ({a.load_pct:.0f}%)"]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setTextAlignment(Qt.AlignCenter)
-                it.setToolTip(v)
+                it.setToolTip(a.psu.name)
+                if c == 0:
+                    it.setIcon(_swatch(psu_color(r)))
                 self.tbl_psu.setItem(r, c, it)
         self.tbl_psu.resizeRowsToContents()
+        self.tbl_psu.blockSignals(False)
 
         x0, y0, x1, y1 = letters_bounds(letters)
         cur = self.settings.currency
         empty = sum(1 for s in plan.letters if s.count == 0) if show_empty else 0
-        psu_txt = f"{plan.psu_count} × {plan.psu.name}" if plan.psu and plan.psu_count else "-"
+        total_area = sum(l.area for l in letters) / 1e6
+        dens = plan.total_modules / total_area if total_area > 0 else 0
         warn = f"<br/><span style='color:#C0392B'><b>{empty} حرف بلا وحدات</b></span>" if empty else ""
         note = f"<br/><span style='color:#C0392B'>{plan.note}</span>" if plan.note else ""
         self.lbl_totals.setText(
             f"<div style='font-size:10.5pt'>"
-            f"الأبعاد: <b>{x1 - x0:.0f} × {y1 - y0:.0f}</b> مم &nbsp; الحروف: <b>{len(letters)}</b><br/>"
+            f"الأبعاد: <b>{x1 - x0:.0f} × {y1 - y0:.0f}</b> مم &nbsp; الحروف: <b>{len(letters)}</b> &nbsp; "
+            f"المساحة: <b>{total_area:.2f}</b> م²<br/>"
             f"الوحدات: <b style='color:#D35400;font-size:13pt'>{plan.total_modules}</b> &nbsp; "
+            f"الكثافة: <b>{dens:.0f}</b> وحدة/م²<br/>"
             f"القدرة: <b>{plan.total_watts:.1f}</b> واط &nbsp; التيار: <b>{plan.total_amps:.2f}</b> أمبير<br/>"
-            f"المحوّلات: <b>{psu_txt}</b> &nbsp; السلاسل: <b>{plan.total_runs}</b><br/>"
+            f"المحوّلات: <b>{plan.psu_summary()}</b> &nbsp; السلاسل: <b>{len(runs)}</b><br/>"
             f"الإجمالي: <b>{quote.total:,.0f} {cur}</b>{warn}{note}</div>")
+        self._update_pf_info()
+        self.lbl_power.setText(f"<div style='font-size:10.5pt'>القدرة الكلية <b>{plan.total_watts:.1f} واط</b> — "
+                               f"<b>{plan.psu_summary()}</b> — {len(runs)} سلسلة</div>")
+
+    def _draw_overlays(self, mods, runs, plan, counts):
+        """إحصاءات تحت كل حرف + صناديق المحوّلات وأسلاكها + ملخص المشروع على الرسم."""
+        from PySide6.QtGui import QBrush, QFont, QPainterPath, QPen
+        from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsRectItem, QGraphicsSimpleTextItem
+        for c in self.count_items:
+            self.scene.removeItem(c)
+        self.count_items = []
+        letters = self.project.letters
+        if not letters or not mods:
+            return
+        spec = self.project.spec
+        X0, Y0, X1, Y1 = letters_bounds(letters)
+        W, H = X1 - X0, Y1 - Y0
+        unit = max(H, W * 0.15) / 22.0   # وحدة قياس للنصوص
+
+        def text(t, x, y, size, color="#5D4037", bold=False, center=True):
+            it = QGraphicsSimpleTextItem(t)
+            f = QFont()
+            f.setPointSizeF(max(0.5, size))
+            f.setBold(bold)
+            it.setFont(f)
+            it.setBrush(QBrush(QColor(color)))
+            br = it.boundingRect()
+            it.setPos(x - (br.width() / 2.0 if center else 0), -y)
+            it.setZValue(6)
+            it.setAcceptedMouseButtons(Qt.NoButton)
+            self.scene.addItem(it)
+            self.count_items.append(it)
+            return it
+
+        # 1) إحصاءات كل حرف تحته
+        for i, l in enumerate(letters):
+            x0, y0, x1, y1 = l.bounds
+            n = counts.get(i, 0)
+            area = l.area / 1e6
+            dens = n / area if area > 0 else 0
+            size = max(0.5, min(unit * 1.1, (x1 - x0) / 5.0))
+            text(f"{i + 1}\n{n} وحدة\n{n * spec.watts:.1f} واط\n{dens:.0f} و/م²", (x0 + x1) / 2.0,
+                 y0 - unit * 0.6, size, "#A04000" if n else "#C0392B")
+
+        # 2) صناديق المحوّلات
+        n_ps = len(plan.assignments)
+        if n_ps:
+            box_w = max(unit * 9, min(W / max(n_ps, 1) * 0.7, unit * 16))
+            box_h = box_w * 0.55
+            gap = box_w * 0.4
+            row_w = n_ps * box_w + (n_ps - 1) * gap
+            bx0 = X0 + (W - row_w) / 2.0
+            by_top = Y0 - unit * 7.5
+            bus_y = by_top + unit * 1.2
+            centers = []
+            for k, a in enumerate(plan.assignments):
+                col = psu_color(k)
+                bx = bx0 + k * (box_w + gap)
+                rect = QGraphicsRectItem(bx, -by_top, box_w, box_h)
+                pen = QPen(col, 2.0)
+                pen.setCosmetic(True)
+                rect.setPen(pen)
+                fill = QColor(col)
+                fill.setAlpha(35)
+                rect.setBrush(QBrush(fill))
+                rect.setZValue(5)
+                rect.setAcceptedMouseButtons(Qt.NoButton)
+                self.scene.addItem(rect)
+                self.count_items.append(rect)
+                text(f"محوّل {a.number}: {a.psu.watts:g}W\nتحميل {a.load_pct:.0f}%\nوحدات {a.modules}\n"
+                     f"{a.watts:.1f} من {a.psu.watts:g} واط", bx + box_w / 2.0, by_top - box_h * 0.08,
+                     box_h * 0.13, "#3E2723")
+                centers.append((bx + box_w / 2.0, by_top))
+            # أسلاك من نهاية كل سلسلة إلى محوّلها
+            if self.show_wires:
+                for r in runs:
+                    k = plan.module_psu.get(r[-1], plan.module_psu.get(r[0], -1))
+                    if k < 0 or k >= len(centers):
+                        continue
+                    lm = mods[r[-1]]
+                    cx, cy = centers[k]
+                    path = QPainterPath()
+                    path.moveTo(lm.x, -lm.y)
+                    path.lineTo(lm.x, -bus_y)
+                    path.lineTo(cx, -bus_y)
+                    path.lineTo(cx, -cy)
+                    w_ = QGraphicsPathItem(path)
+                    pen = QPen(QColor(psu_color(k)).darker(150), 1.0)
+                    pen.setCosmetic(True)
+                    w_.setPen(pen)
+                    w_.setZValue(4)
+                    w_.setOpacity(0.7)
+                    w_.setAcceptedMouseButtons(Qt.NoButton)
+                    self.scene.addItem(w_)
+                    self.count_items.append(w_)
+            sum_y = by_top - box_h - unit * 1.5
+        else:
+            sum_y = Y0 - unit * 6
+        # 3) ملخص المشروع أسفل الرسم
+        total_area = sum(l.area for l in letters) / 1e6
+        lines = [f"{plan.total_modules} وحدة: {spec.name}",
+                 f"{plan.total_watts:.1f} واط — {plan.total_amps:.2f} أمبير — {len(runs)} سلسلة",
+                 f"المحوّلات: {plan.psu_summary()}",
+                 f"الأبعاد {W:.0f} × {H:.0f} مم — المساحة {total_area:.2f} م² — "
+                 f"الكثافة {plan.total_modules / total_area if total_area > 0 else 0:.0f} وحدة/م²"]
+        text("\n".join(lines), X0, sum_y, unit * 1.1, "#2E2E2E", True, center=False)
+        b = self.scene.itemsBoundingRect()
+        m = max(b.width(), b.height()) * 0.5
+        self.scene.setSceneRect(b.adjusted(-m, -m, m, m))
+
+    def _update_pf_info(self):
+        """معلومات أسفل تبويب PowerFlow: المساحة والكثافة والمحدد."""
+        if not hasattr(self, "lbl_pf_info") or self._plan is None:
+            return
+        letters = self.project.letters
+        plan = self._plan
+        area = sum(l.area for l in letters) / 1e6
+        sel = self.selected_letter_indices()
+        lines = [f"المساحة: {area:.2f} م²",
+                 f"الكثافة: {plan.total_modules / area if area > 0 else 0:.1f} وحدة/م²",
+                 f"الوحدات: {plan.total_modules}"]
+        if sel:
+            n = sum(s.count for s in plan.letters if s.index in sel)
+            a = sum(letters[i].area for i in sel if i < len(letters)) / 1e6
+            lines.append(f"المحدد: {n} وحدة @ {n / a if a > 0 else 0:.1f} و/م²")
+        n_sel = len(self.selected_modules())
+        if n_sel:
+            lines.append(f"وحدات محددة: {n_sel} ({n_sel * self.project.spec.watts:.1f} واط)")
+        self.lbl_pf_info.setText("<br/>".join(lines))
 
     # ================================================================ التراجع
     def snapshot(self):
@@ -588,13 +896,13 @@ class MainWindow(QMainWindow):
     def _on_drag_end(self):
         if self._pending_drag is None:
             return
-        before = self._pending_drag[1]
-        self._pending_drag_snap = self._pending_drag
+        snap = self._pending_drag
         self._pending_drag = None
+        before = snap[1]
         now = self.current_modules()
         key = lambda ms: sorted((round(m.x, 3), round(m.y, 3), round(m.angle, 3)) for m in ms)
         if key(before) != key(now):
-            self.push_undo(self._pending_drag_snap)
+            self.push_undo(snap)
             self.project.modules = now
             self.mark_dirty()
             self.schedule_stats()
@@ -605,6 +913,14 @@ class MainWindow(QMainWindow):
         (self.a_add if t == 1 else self.a_select).setChecked(True)
         if t == 1:
             self.statusBar().showMessage("انقر داخل الحرف لإضافة وحدة. اضغط V للعودة للتحديد.")
+
+    def toggle_wires(self):
+        self.show_wires = self.a_wires.isChecked()
+        self.update_stats()
+
+    def toggle_rulers(self):
+        self.view.show_rulers = self.a_rulers.isChecked()
+        self.view.viewport().update()
 
     def add_module_at(self, x, y):
         from shapely.geometry import Point as SPoint
@@ -668,11 +984,8 @@ class MainWindow(QMainWindow):
             mods = self.current_modules()
             assign_letters(mods, self.project.letters)
             keep = [i for i in range(len(self.project.letters)) if i not in idx]
-            remap = {old: new for new, old in enumerate(keep)}
             self.project.letters = [self.project.letters[i] for i in keep]
             self.project.modules = [m for m in mods if m.letter not in idx]
-            for m in self.project.modules:
-                m.letter = remap.get(m.letter, -1)
             self.rebuild_scene()
             self.mark_dirty()
 
@@ -682,6 +995,13 @@ class MainWindow(QMainWindow):
             return
         idx = self.selected_letter_indices() if selected_only else list(range(len(self.project.letters)))
         if selected_only and not idx:
+            # إن كانت وحدات محددة نعيد توزيع حروفها
+            sel = self.selected_modules()
+            if sel:
+                ms = [Placed(*it.model()) for it in sel]
+                assign_letters(ms, self.project.letters)
+                idx = sorted({m.letter for m in ms if m.letter >= 0})
+        if selected_only and not idx:
             QMessageBox.information(self, "تنبيه", "حدّد حرفاً أو أكثر بالنقر عليه (أو من جدول الحروف) أولاً.")
             return
         self.push_undo()
@@ -690,19 +1010,52 @@ class MainWindow(QMainWindow):
         assign_letters(mods, self.project.letters)
         idxset = set(idx)
         kept = [m for m in mods if m.letter not in idxset]
-        QApplication_setBusy(True)
+        next_path = max([m.path for m in kept] + [-1]) + 1
+        prog = None
+        if len(idx) > 3:
+            prog = QProgressDialog("جارٍ التوزيع...", "إلغاء", 0, len(idx), self)
+            prog.setWindowTitle("التوزيع التلقائي")
+            prog.setWindowModality(Qt.WindowModal)
+            prog.setMinimumDuration(400)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        new = []
+        cancelled = False
         try:
-            new = []
             spec = self.project.spec
-            for i in idx:
-                new.extend(layout_letter(self.project.letters[i], spec, copy.deepcopy(self.project.params), i))
+            for k, i in enumerate(idx):
+                if prog is not None:
+                    prog.setValue(k)
+                    QApplication.processEvents()
+                    if prog.wasCanceled():
+                        cancelled = True
+                        break
+                res = layout_letter(self.project.letters[i], spec, copy.deepcopy(self.project.params), i)
+                # أرقام مسارات فريدة على مستوى المشروع
+                remap = {}
+                for m in res:
+                    if m.path >= 0:
+                        if m.path not in remap:
+                            remap[m.path] = next_path
+                            next_path += 1
+                        m.path = remap[m.path]
+                new.extend(res)
         except Exception as e:
-            QApplication_setBusy(False)
+            QApplication.restoreOverrideCursor()
+            if prog is not None:
+                prog.close()
             QMessageBox.critical(self, "خطأ", f"حدث خطأ أثناء التوزيع:\n{e}")
             self.undo_stack.pop()
             self._refresh_undo_actions()
             return
-        QApplication_setBusy(False)
+        QApplication.restoreOverrideCursor()
+        if prog is not None:
+            prog.setValue(len(idx))
+            prog.close()
+        if cancelled:
+            self.undo_stack.pop()
+            self._refresh_undo_actions()
+            self.statusBar().showMessage("تم إلغاء التوزيع.", 4000)
+            return
         self._layout_done = True
         self.project.modules = kept + new
         self.rebuild_scene()
@@ -752,16 +1105,42 @@ class MainWindow(QMainWindow):
         self.rebuild_scene(fit=True)
         self.mark_dirty()
 
-    def remove_frame(self):
-        if not self.project.letters:
-            return
-        from .geometry import build_letters, has_frame, prepare_polys
-        # نعيد البناء من حدود الحروف الحالية
+    def _letters_as_polys(self):
+        from .geometry import prepare_polys
         loops = []
         for l in self.project.letters:
             loops.append(list(l.exterior.coords))
             loops += [list(r.coords) for r in l.interiors]
-        polys = prepare_polys(loops)
+        return prepare_polys(loops)
+
+    def cleanup_design(self):
+        """فتح أداة التنظيف على التصميم الحالي."""
+        if not self.project.letters:
+            QMessageBox.information(self, "تنبيه", "افتح تصميماً أولاً.")
+            return
+        polys = self._letters_as_polys()
+        dlg = CleanupDialog(polys, False, self)
+        if not dlg.exec():
+            return
+        letters = dlg.result_letters()
+        if not letters:
+            return
+        if self.module_items() and QMessageBox.question(
+                self, "تنظيف", "سيتم مسح الوحدات الحالية. متابعة؟") != QMessageBox.Yes:
+            return
+        self.push_undo()
+        x0, y0, _, _ = letters_bounds(letters)
+        self.project.letters = transform_letters(letters, 1.0, -x0, -y0)
+        self.project.modules = []
+        self.rebuild_scene(fit=True)
+        self.mark_dirty()
+
+    def remove_frame(self):
+        """إزالة الشكل الخارجي المحيط بالتصميم (يبقى متاحاً للاختبارات والقوائم)."""
+        from .geometry import build_letters, has_frame
+        if not self.project.letters:
+            return
+        polys = self._letters_as_polys()
         if not has_frame(polys, strict=False):
             QMessageBox.information(self, "إزالة الإطار", "لا يوجد شكل خارجي يحيط بالتصميم.")
             return
@@ -773,7 +1152,6 @@ class MainWindow(QMainWindow):
         self.project.modules = []
         self.rebuild_scene(fit=True)
         self.mark_dirty()
-        self.statusBar().showMessage(f"تمت إزالة الإطار. عدد الأشكال الآن {len(new)}.", 6000)
 
     def _on_selection(self):
         n_mod = len(self.selected_modules())
@@ -785,12 +1163,11 @@ class MainWindow(QMainWindow):
             if idx:
                 parts.append("حروف محددة: " + ", ".join(str(i + 1) for i in idx[:15]))
             self.statusBar().showMessage(" — ".join(parts))
-        # مزامنة جدول الحروف
+        self._update_pf_info()
         self.tbl_letters.blockSignals(True)
         self.tbl_letters.clearSelection()
-        for i in idx:
-            if i < self.tbl_letters.rowCount():
-                self.tbl_letters.selectRow(i) if len(idx) == 1 else None
+        if len(idx) == 1 and idx[0] < self.tbl_letters.rowCount():
+            self.tbl_letters.selectRow(idx[0])
         self.tbl_letters.blockSignals(False)
 
     def _on_table_selection(self):
@@ -804,6 +1181,23 @@ class MainWindow(QMainWindow):
         self.scene.update()
         if len(rows) == 1 and rows[0] < len(self.letter_items):
             self.view.ensureVisible(self.letter_items[rows[0]], 40, 40)
+
+    def _on_psu_table_selection(self):
+        rows = sorted({i.row() for i in self.tbl_psu.selectedIndexes()})
+        if not rows or self._plan is None:
+            return
+        items = self._ordered_module_items()
+        ids = set()
+        for r in rows:
+            if r < len(self._plan.assignments):
+                ids.update(self._plan.assignments[r].module_ids)
+        self.scene.blockSignals(True)
+        self.scene.clearSelection()
+        for k, it in enumerate(items):
+            if k in ids:
+                it.setSelected(True)
+        self.scene.blockSignals(False)
+        self.scene.update()
 
     # ================================================================ الملفات
     def mark_dirty(self):
@@ -853,6 +1247,9 @@ class MainWindow(QMainWindow):
         self._import_thread.done.connect(lambda res, err, p=path: self._on_import_done(p, res, err))
         self._import_thread.start()
 
+    # يمكن تعطيل أداة التنظيف (للاختبارات أو الفحص الذاتي)
+    use_cleanup_dialog = True
+
     def _on_import_done(self, path, res, err):
         try:
             self._progress.close()
@@ -867,12 +1264,18 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "تعذّر فتح الملف", err)
             return
         letters = res.letters
-        if res.frame:
+        if self.use_cleanup_dialog and res.polys:
+            dlg = CleanupDialog(res.polys, res.frame, self)
+            if not dlg.exec():
+                self.statusBar().showMessage("تم إلغاء الاستيراد.", 4000)
+                return
+            letters = dlg.result_letters()
+            if not letters:
+                return
+        elif res.frame:
             r = QMessageBox.question(
                 self, "إطار خارجي",
-                "يبدو أن التصميم موجود داخل إطار أو خلفية (شكل كبير يحيط بكل الحروف).\n\n"
-                "• «نعم»: تجاهل الإطار والتعامل مع الحروف فقط (مناسب للحروف البارزة).\n"
-                "• «لا»: اعتبار الإطار لوحة والحروف فتحات مفرّغة فيها (مناسب للصندوق المضيء).",
+                "يبدو أن التصميم موجود داخل إطار أو خلفية. هل تريد تجاهل الإطار والتعامل مع الحروف فقط؟",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
             if r == QMessageBox.Yes:
                 from .geometry import build_letters
@@ -882,15 +1285,16 @@ class MainWindow(QMainWindow):
         x0, y0, _, _ = letters_bounds(letters)
         letters = transform_letters(letters, 1.0, -x0, -y0)
         spec, params = self.project.spec, self.project.params
+        title = os.path.splitext(os.path.basename(path))[0]
         self.project = Project(letters=letters, modules=[], spec=spec, params=params,
-                               psu_choice=self.project.psu_choice, source_file=path,
-                               title=os.path.splitext(os.path.basename(path))[0])
-        self.ed_title.setText(self.project.title)
-        self.ed_customer.setText("")
-        self.ed_notes.setText("")
+                               psu_choice=self.project.psu_choice, psu_scheme=self.project.psu_scheme,
+                               source_file=path, title=title, designer=self.project.designer)
+        self.ed_title.setText(title)
+        for ed in (self.ed_customer, self.ed_notes, self.ed_job):
+            ed.setText("")
         self.sp_extras.setValue(0)
         self.sp_margin.setValue(0)
-        self.project.title = os.path.splitext(os.path.basename(path))[0]
+        self.project.title = title
         self.project_path = ""
         self.undo_stack.clear()
         self.redo_stack.clear()
@@ -900,7 +1304,8 @@ class MainWindow(QMainWindow):
         self.dirty = True
         self._refresh_title()
         x0, y0, x1, y1 = letters_bounds(letters)
-        self.statusBar().showMessage(f"تم استيراد {len(letters)} شكل — الأبعاد {x1 - x0:.0f} × {y1 - y0:.0f} مم", 10000)
+        self.statusBar().showMessage(f"تم استيراد {len(letters)} شكل — الأبعاد {x1 - x0:.0f} × {y1 - y0:.0f} مم. "
+                                     f"اضغط F5 للتوزيع.", 10000)
         if res.warnings:
             QMessageBox.information(self, "ملاحظات الاستيراد", "\n".join("• " + w for w in res.warnings))
 
@@ -958,7 +1363,8 @@ class MainWindow(QMainWindow):
         self._fill_psu_combo()
         self._params_to_widgets()
         self._update_module_label()
-        for wdg, v in ((self.ed_title, p.title), (self.ed_customer, p.customer), (self.ed_notes, p.notes)):
+        for wdg, v in ((self.ed_title, p.title), (self.ed_customer, p.customer), (self.ed_notes, p.notes),
+                       (self.ed_job, p.job_no), (self.ed_designer, p.designer)):
             wdg.setText(v)
         for wdg, v in ((self.sp_extras, p.extras), (self.sp_margin, p.margin_pct)):
             wdg.blockSignals(True)
@@ -986,8 +1392,9 @@ class MainWindow(QMainWindow):
         if not path:
             return
         self._project_from_widgets()
+        self.update_stats()
         try:
-            export_dxf(self.project, path)
+            export_dxf(self.project, path, runs=self._runs, mods=self._mods_snapshot)
         except Exception as e:
             QMessageBox.critical(self, "خطأ", f"تعذّر التصدير:\n{e}")
             return
@@ -1041,14 +1448,19 @@ class MainWindow(QMainWindow):
         if not path:
             return
         p = self.project.params
-        mode = "على امتداد الحافة" if p.mode == MODE_CONTOUR else f"شبكة بزاوية {p.grid_angle:g}°"
-        desc = (f"{mode}، التباعد {p.spacing:g} مم، بين الصفوف {p.row_spacing:g} مم، "
-                f"البعد عن الحافة {p.edge_margin:g} مم")
+        mode_name = dict(MODES).get(p.mode, p.mode)
+        desc = (f"{mode_name}، المسافة بين الوحدات {p.spacing:g} مم ({1000 / p.spacing:.2f} وحدة/م)، "
+                f"بين الصفوف {p.row_spacing:g} مم، البعد عن الحافة {p.edge_margin:g} مم")
         x0, y0, x1, y1 = letters_bounds(self.project.letters)
+        area = sum(l.area for l in self.project.letters) / 1e6
+        scheme_name = dict(SCHEMES).get(self.project.psu_scheme, "")
         html_text = build_html(title=self.project.title, customer=self.project.customer,
                                company=self.settings.company, spec=self.project.spec, plan=self._plan,
                                quote=self._quote, currency=self.settings.currency, dims=(x1 - x0, y1 - y0),
-                               letter_names={}, notes=self.project.notes, params_desc=desc)
+                               letter_names={}, notes=self.project.notes, params_desc=desc,
+                               job_no=self.project.job_no, designer=self.project.designer, area_m2=area,
+                               scheme_name=scheme_name, psu_colors=[psu_color(i).name() for i in
+                                                                    range(len(self._plan.assignments))])
         try:
             write_pdf(path, html_text, self.render_image(2000))
         except Exception as e:
@@ -1062,8 +1474,8 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, "حول البرنامج",
                           f"<div dir='rtl'><b>{APP_TITLE}</b><br/>الإصدار {__version__}<br/><br/>"
                           "برنامج لتخطيط وحدات LED داخل الحروف البارزة واللوحات المضيئة:<br/>"
-                          "استيراد DXF / SVG / CDR، توزيع تلقائي، تعديل يدوي، حساب المحوّلات، "
-                          "وتقرير وعرض سعر PDF.</div>")
+                          "استيراد DXF / SVG / CDR، تنظيف وتحجيم، توزيع حسب عرض الضربة، سلاسل وأسلاك، "
+                          "تحميل المحوّلات بأربع طرق، وتقرير وعرض سعر PDF.<br/><br/>تطوير: م.م باقر سعيد حميد</div>")
 
     def closeEvent(self, e):
         if self._import_thread is not None:
@@ -1074,12 +1486,3 @@ class MainWindow(QMainWindow):
             e.accept()
         else:
             e.ignore()
-
-
-def QApplication_setBusy(busy: bool):
-    from PySide6.QtWidgets import QApplication
-    if busy:
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        QApplication.processEvents()
-    else:
-        QApplication.restoreOverrideCursor()

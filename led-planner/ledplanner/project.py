@@ -28,6 +28,9 @@ class Project:
     margin_pct: float = 0.0
     notes: str = ""
     source_file: str = ""
+    job_no: str = ""
+    designer: str = ""
+    psu_scheme: str = "runs"
 
     def to_dict(self) -> dict:
         return {
@@ -44,6 +47,9 @@ class Project:
             "margin_pct": self.margin_pct,
             "notes": self.notes,
             "source_file": self.source_file,
+            "job_no": self.job_no,
+            "designer": self.designer,
+            "psu_scheme": self.psu_scheme,
         }
 
     @classmethod
@@ -52,7 +58,8 @@ class Project:
             raise ValueError("هذا ليس ملف مشروع صالح.")
         p = cls()
         p.letters = [polygon_from_dict(x) for x in d.get("letters", [])]
-        p.modules = [Placed(float(m["x"]), float(m["y"]), float(m.get("angle", 0)), int(m.get("letter", -1)))
+        p.modules = [Placed(float(m["x"]), float(m["y"]), float(m.get("angle", 0)), int(m.get("letter", -1)),
+                            int(m.get("path", -1)), float(m.get("pos", 0.0)))
                      for m in d.get("modules", [])]
         p.spec = ModuleSpec.from_dict(d.get("spec", {}))
         prm = LayoutParams()
@@ -68,6 +75,9 @@ class Project:
         p.margin_pct = float(d.get("margin_pct", 0) or 0)
         p.notes = str(d.get("notes", ""))
         p.source_file = str(d.get("source_file", ""))
+        p.job_no = str(d.get("job_no", ""))
+        p.designer = str(d.get("designer", ""))
+        p.psu_scheme = str(d.get("psu_scheme", "runs") or "runs")
         return p
 
 
@@ -84,7 +94,7 @@ def load_project(path: str) -> Project:
     return Project.from_dict(d)
 
 
-def export_dxf(p: Project, path: str, with_numbers: bool = True) -> None:
+def export_dxf(p: Project, path: str, with_numbers: bool = True, runs=None, mods=None) -> None:
     """تصدير الحروف والوحدات إلى DXF بالمليمتر (للورشة أو للطباعة على قالب)."""
     import ezdxf
     from ezdxf import units
@@ -97,6 +107,7 @@ def export_dxf(p: Project, path: str, with_numbers: bool = True) -> None:
     doc.layers.add("LED_MODULES", color=30)
     doc.layers.add("LED_POINTS", color=1)
     doc.layers.add("NUMBERS", color=3)
+    doc.layers.add("LED_WIRES", color=8)
     msp = doc.modelspace()
     for l in p.letters:
         msp.add_lwpolyline([tuple(c) for c in list(l.exterior.coords)[:-1]], close=True,
@@ -117,6 +128,11 @@ def export_dxf(p: Project, path: str, with_numbers: bool = True) -> None:
             off = (k - (n - 1) / 2.0) * s.led_pitch
             msp.add_circle((m.x + off * ca, m.y + off * sa), radius=min(hw * 0.6, 5.0),
                            dxfattribs={"layer": "LED_POINTS"})
+    if runs and mods:
+        for r in runs:
+            pts = [(mods[i].x, mods[i].y) for i in r]
+            if len(pts) >= 2:
+                msp.add_lwpolyline(pts, dxfattribs={"layer": "LED_WIRES"})
     if with_numbers:
         for i, l in enumerate(p.letters):
             c = l.representative_point()
