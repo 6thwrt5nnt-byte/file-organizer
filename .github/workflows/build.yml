@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore:
+      - "led-planner/**"
+      - ".github/workflows/build-led-planner.yml"
   workflow_dispatch:
 
 permissions:

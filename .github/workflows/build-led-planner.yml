@@ -1,0 +1,75 @@
+name: بناء مخطِّط LED (exe)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "led-planner/**"
+      - ".github/workflows/build-led-planner.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: led-planner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: تثبيت المكتبات
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller matplotlib
+
+      - name: قراءة رقم الإصدار
+        id: ver
+        shell: bash
+        run: |
+          V=$(python -c "import ledplanner;print(ledplanner.__version__)")
+          echo "tag=led-planner-v$V.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: الاختبارات
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONIOENCODING: utf-8
+        run: |
+          python tests/make_samples.py
+          python tests/test_core.py
+          python tests/test_gui.py
+
+      - name: بناء الملف التنفيذي
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name LEDPlanner --icon app.ico --collect-data ezdxf --exclude-module matplotlib --exclude-module pandas --exclude-module scipy --exclude-module tkinter --exclude-module pkg_resources --exclude-module setuptools --exclude-module IPython --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore --exclude-module PySide6.QtMultimedia --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization main.py
+
+      - name: فحص الملف التنفيذي
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\LEDPlanner.exe -ArgumentList '--selftest','tests\samples\letters_lines.dxf','selftest_out' -Wait -PassThru
+          Get-Content selftest_out\selftest.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: رفع الملف كـ Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LEDPlanner-windows
+          path: led-planner/dist/LEDPlanner.exe
+
+      - name: نشر في صفحة الإصدارات
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ format('مخطِّط LED {0}', steps.ver.outputs.tag) }}
+          body: |
+            حمّل LEDPlanner.exe وشغّله مباشرة على Windows (لا يحتاج تثبيت بايثون).
+
+            برنامج تخطيط وحدات LED داخل الحروف البارزة: استيراد DXF وSVG وCDR، توزيع تلقائي، تعديل يدوي، حساب المحوّلات، وتقرير وعرض سعر PDF.
+            لفتح ملفات CDR مباشرة ثبّت Inkscape المجاني من inkscape.org.
+          make_latest: false
+          files: led-planner/dist/LEDPlanner.exe
