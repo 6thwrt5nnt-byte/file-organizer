@@ -92,6 +92,8 @@ if __name__ == "__main__":
     write_lines_dxf(os.path.join(OUT, "letters_lines.dxf"), loops)
     write_block_dxf(os.path.join(OUT, "letters_block.dxf"), loops)
     write_svg(os.path.join(OUT, "letters.svg"), loops)
+    framed = text_loops("LE B") + [[(-50, -50), (2000, -50), (2000, 400), (-50, 400), (-50, -50)]]
+    write_lwpoly_dxf(os.path.join(OUT, "framed.dxf"), framed)
     small = text_loops("ilk", height_mm=80)
     write_lwpoly_dxf(os.path.join(OUT, "small_letters.dxf"), small)
     with open(os.path.join(OUT, "broken.dxf"), "w") as f:
