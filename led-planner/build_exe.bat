@@ -11,7 +11,7 @@ python tests\make_samples.py
 python tests\test_core.py
 if errorlevel 1 goto :err
 echo ===== 3/3 Building exe =====
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name LEDPlanner --icon app.ico --add-data app.ico;. --collect-data ezdxf --collect-data qtawesome --collect-submodules skimage.morphology --exclude-module matplotlib --exclude-module pandas --exclude-module tkinter --exclude-module pkg_resources --exclude-module setuptools --exclude-module IPython --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore --exclude-module PySide6.QtMultimedia --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization --exclude-module dask --exclude-module pooch --exclude-module imageio --exclude-module tifffile main.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name LEDPlanner --icon app.ico --add-data app.ico:. --collect-data ezdxf --collect-data qtawesome --collect-submodules skimage.morphology --exclude-module matplotlib --exclude-module pandas --exclude-module tkinter --exclude-module pkg_resources --exclude-module setuptools --exclude-module IPython --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore --exclude-module PySide6.QtMultimedia --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization --exclude-module dask --exclude-module pooch --exclude-module imageio --exclude-module tifffile main.py
 if errorlevel 1 goto :err
 echo.
 echo DONE: dist\LEDPlanner.exe
